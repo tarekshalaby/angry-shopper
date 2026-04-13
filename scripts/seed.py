@@ -164,6 +164,64 @@ def seed_subcategories(db: Client, category_id_by_name: dict[str, str]) -> None:
         print(f"  subcategory: {name} → {category_name}")
 
 
+def seed_subcategory_vendors(
+    db: Client,
+    vendor_id_by_name: dict[str, str],
+    category_id_by_name: dict[str, str],
+) -> None:
+    """Populate subcategory_vendors from the Vendors column in the subcategories CSV.
+
+    Each subcategory row lists the vendors that carry it. This lets the scraper
+    skip vendor/subcategory combinations that will always return zero items.
+    """
+    rows = read_csv(CSV_SUBCATEGORIES)
+
+    # Load all subcategories from DB keyed by (slug, category_id) to resolve IDs.
+    all_subs = db.table("subcategories").select("id, slug, category_id").execute().data
+    sub_id_by_slug_cat: dict[tuple[str, str], str] = {
+        (r["slug"], r["category_id"]): r["id"]
+        for r in all_subs
+    }
+
+    seen: set[tuple[str, str]] = set()
+    inserted = 0
+
+    for row in rows:
+        slug          = row["Slug"].strip()
+        category_name = row["Category"].strip().strip('"')
+        vendors_str   = row.get("Vendors", "").strip()
+
+        if not slug or not vendors_str:
+            continue
+
+        category_id = category_id_by_name.get(category_name)
+        if not category_id:
+            continue
+
+        sub_id = sub_id_by_slug_cat.get((slug, category_id))
+        if not sub_id:
+            continue
+
+        for vendor_name in [v.strip() for v in vendors_str.split(",")]:
+            vendor_id = vendor_id_by_name.get(vendor_name)
+            if not vendor_id:
+                print(f"  [WARN] unknown vendor '{vendor_name}' for subcategory '{slug}', skipping")
+                continue
+
+            key = (sub_id, vendor_id)
+            if key in seen:
+                continue
+            seen.add(key)
+
+            db.table("subcategory_vendors").upsert(
+                {"subcategory_id": sub_id, "vendor_id": vendor_id},
+                on_conflict="subcategory_id,vendor_id",
+            ).execute()
+            inserted += 1
+
+    print(f"  {inserted} subcategory_vendor links inserted")
+
+
 # ── main ──────────────────────────────────────────────────────────────────────
 
 def main() -> None:
@@ -180,6 +238,9 @@ def main() -> None:
 
     print("\n=== Seeding subcategories ===")
     seed_subcategories(db, category_id_by_name)
+
+    print("\n=== Seeding subcategory_vendors ===")
+    seed_subcategory_vendors(db, vendor_id_by_name, category_id_by_name)
 
     print("\nDone.")
 

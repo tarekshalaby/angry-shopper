@@ -1,11 +1,16 @@
 """
 AngryShopper scraper — async Talabat grocery price scraper.
 
-For each vendor → branch → category → subcategory → page:
+For each vendor → branch → category → subcategory (vendor carries it) → page:
   - Fetches all items from the list endpoint
-  - If a product (sku + vendor) is new, fetches its image from the detail endpoint
-  - Inserts the product into `products` (if new)
-  - Always inserts a row into `price_history`
+  - If a product (slug + vendor) is new, fetches its image via the detail endpoint
+  - Inserts the product into `products` (once ever per slug + vendor)
+  - Upserts into `price_history` with the current run_id and stock_amount
+    (ON CONFLICT DO NOTHING so a product appearing in multiple subcategories
+    within the same run only gets one price_history row)
+
+Every run is recorded in `scrape_runs` (started_at / finished_at / status).
+The `current_prices` view always reflects the most recent scrape.
 
 Usage:
     python scraper/main.py
@@ -19,6 +24,7 @@ import asyncio
 import logging
 import os
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -29,11 +35,11 @@ load_dotenv()
 
 # ── config ────────────────────────────────────────────────────────────────────
 
-SUPABASE_URL = os.environ["SUPABASE_URL"]
-SUPABASE_KEY = os.environ["SUPABASE_KEY"]
+SUPABASE_URL  = os.environ["SUPABASE_URL"]
+SUPABASE_KEY  = os.environ["SUPABASE_KEY"]
 
-BASE_URL  = "https://www.talabat.com/_next/data/manifests"
-HEADERS   = {"User-Agent": "Mozilla/5.0"}
+BASE_URL      = "https://www.talabat.com/_next/data/manifests"
+HEADERS       = {"User-Agent": "Mozilla/5.0"}
 REQUEST_DELAY = 1.5  # seconds between every HTTP request
 
 logging.basicConfig(
@@ -87,16 +93,16 @@ async def fetch_items_page(
     subcategory: Subcategory,
     page: int,
 ) -> dict[str, Any]:
-    """Fetch one page of items for a subcategory. Returns the raw API response."""
+    """Fetch one page of items for a subcategory."""
     params = {
-        "aid": "8208",
-        "countrySlug": "egypt",
-        "vertical": "grocery",
-        "branchId": branch.talabat_branch_id,
-        "branchSlug": branch.branch_slug,
-        "categorySlug": category.slug,
-        "subCategorySlug": subcategory.slug,
-        "page": str(page),
+        "aid":              "8208",
+        "countrySlug":      "egypt",
+        "vertical":         "grocery",
+        "branchId":         branch.talabat_branch_id,
+        "branchSlug":       branch.branch_slug,
+        "categorySlug":     category.slug,
+        "subCategorySlug":  subcategory.slug,
+        "page":             str(page),
     }
     resp = await client.get(f"{BASE_URL}/grocery-items.json", params=params, headers=HEADERS)
     resp.raise_for_status()
@@ -109,15 +115,15 @@ async def fetch_item_detail(
     item_slug: str,
     item_sku: str,
 ) -> str | None:
-    """Fetch the detail page for one item and return its image URL, or None on failure."""
+    """Fetch the detail endpoint for one item and return its image URL, or None."""
     params = {
-        "aid": "8208",
+        "aid":         "8208",
         "countrySlug": "egypt",
-        "vertical": "grocery",
-        "branchId": branch.talabat_branch_id,
-        "branchSlug": branch.branch_slug,
-        "itemSlug": item_slug,
-        "itemSku": item_sku,
+        "vertical":    "grocery",
+        "branchId":    branch.talabat_branch_id,
+        "branchSlug":  branch.branch_slug,
+        "itemSlug":    item_slug,
+        "itemSku":     item_sku,
     }
     try:
         resp = await client.get(f"{BASE_URL}/grocery-item.json", params=params, headers=HEADERS)
@@ -125,11 +131,27 @@ async def fetch_item_detail(
         data = resp.json()
         return data["pageProps"]["initialState"]["item"].get("image")
     except Exception as exc:
-        log.warning("  detail fetch failed for sku=%s: %s", item_sku, exc)
+        log.warning("detail fetch failed for slug=%s sku=%s: %s", item_slug, item_sku, exc)
         return None
 
 
 # ── database helpers ──────────────────────────────────────────────────────────
+
+def create_scrape_run(db: Client) -> str:
+    """Insert a new scrape_runs row and return its UUID."""
+    result = db.table("scrape_runs").insert({"status": "running"}).execute()
+    return result.data[0]["id"]
+
+
+def finish_scrape_run(db: Client, run_id: str, status: str) -> None:
+    """Mark a scrape run as done or error."""
+    db.table("scrape_runs").update(
+        {
+            "status":      status,
+            "finished_at": datetime.now(timezone.utc).isoformat(),
+        }
+    ).eq("id", run_id).execute()
+
 
 def load_vendors(db: Client) -> list[Vendor]:
     rows = db.table("vendors").select("*").execute().data
@@ -158,15 +180,32 @@ def load_categories(db: Client) -> list[Category]:
     return [Category(**r) for r in rows]
 
 
-def load_subcategories(db: Client, category_id: str) -> list[Subcategory]:
+def load_all_subcategories(db: Client) -> dict[str, list[Subcategory]]:
+    """Load every subcategory and return them grouped by category_id.
+
+    Called once per run — avoids one DB round-trip per category per vendor.
+    """
+    rows = db.table("subcategories").select("*").execute().data
+    grouped: dict[str, list[Subcategory]] = {}
+    for r in rows:
+        sub = Subcategory(
+            id=r["id"], category_id=r["category_id"],
+            name=r["name"], slug=r["slug"],
+        )
+        grouped.setdefault(r["category_id"], []).append(sub)
+    return grouped
+
+
+def load_vendor_subcategory_ids(db: Client, vendor_id: str) -> set[str]:
+    """Return the set of subcategory UUIDs that this vendor carries."""
     rows = (
-        db.table("subcategories")
-        .select("*")
-        .eq("category_id", category_id)
+        db.table("subcategory_vendors")
+        .select("subcategory_id")
+        .eq("vendor_id", vendor_id)
         .execute()
         .data
     )
-    return [Subcategory(**r) for r in rows]
+    return {r["subcategory_id"] for r in rows}
 
 
 def product_exists(db: Client, slug: str, vendor_id: str) -> str | None:
@@ -215,14 +254,20 @@ def insert_product(
     return result.data[0]["id"]
 
 
-def insert_price_history(
+def record_price(
     db: Client,
     product_id: str,
     vendor_id: str,
     item: dict[str, Any],
+    run_id: str,
 ) -> None:
-    """Always insert a price_history row — never update in place."""
-    db.table("price_history").insert(
+    """Upsert one price_history row for this product + vendor + run.
+
+    ON CONFLICT DO NOTHING (ignore_duplicates=True) means if the same product
+    appears in multiple subcategories within the same run, only the first
+    encounter is recorded — no duplicate rows, no errors.
+    """
+    db.table("price_history").upsert(
         {
             "product_id":     product_id,
             "vendor_id":      vendor_id,
@@ -230,7 +275,11 @@ def insert_price_history(
             "original_price": item.get("originalPrice"),
             "discount":       item.get("discount"),
             "discount_pct":   item.get("discountPercentage"),
-        }
+            "stock_amount":   item.get("stockAmount"),
+            "run_id":         run_id,
+        },
+        on_conflict="product_id,vendor_id,run_id",
+        ignore_duplicates=True,
     ).execute()
 
 
@@ -243,10 +292,11 @@ async def scrape_subcategory(
     branch: Branch,
     category: Category,
     subcategory: Subcategory,
+    run_id: str,
 ) -> None:
     prefix = f"[{vendor.name} → {branch.name} → {category.name} → {subcategory.name}]"
 
-    # ── page 1 (also tells us total page count) ────────────────────────────
+    # ── page 1 (also reveals total page count) ────────────────────────────
     try:
         await asyncio.sleep(REQUEST_DELAY)
         data = await fetch_items_page(client, branch, category, subcategory, page=1)
@@ -258,8 +308,12 @@ async def scrape_subcategory(
     page_count = items_data.get("pageCount", 1)
     items      = items_data.get("items", [])
 
+    if not items and page_count == 0:
+        # Subcategory exists in DB but vendor has no items here — skip silently.
+        return
+
     log.info("%s page 1/%d — %d items", prefix, page_count, len(items))
-    await _process_items(client, db, vendor, branch, subcategory, items, prefix)
+    await _process_items(client, db, vendor, branch, subcategory, items, prefix, run_id)
 
     # ── remaining pages ────────────────────────────────────────────────────
     for page in range(2, page_count + 1):
@@ -277,7 +331,7 @@ async def scrape_subcategory(
             .get("items", [])
         )
         log.info("%s page %d/%d — %d items", prefix, page, page_count, len(items))
-        await _process_items(client, db, vendor, branch, subcategory, items, prefix)
+        await _process_items(client, db, vendor, branch, subcategory, items, prefix, run_id)
 
 
 async def _process_items(
@@ -288,58 +342,84 @@ async def _process_items(
     subcategory: Subcategory,
     items: list[dict[str, Any]],
     prefix: str,
+    run_id: str,
 ) -> None:
     for item in items:
-        sku = str(item.get("sku", ""))
-        if not sku:
-            log.warning("%s item missing sku, skipping: %s", prefix, item.get("title"))
+        sku  = str(item.get("sku", ""))
+        slug = item.get("slug", "")
+
+        if not slug:
+            log.warning("%s item missing slug, skipping: %s", prefix, item.get("title"))
             continue
 
         try:
-            slug = item.get("slug", "")
-            if not slug:
-                log.warning("%s item missing slug, skipping: %s", prefix, item.get("title"))
-                continue
-
             product_id = product_exists(db, slug, vendor.id)
 
             if product_id is None:
                 # New product — fetch image then insert
                 await asyncio.sleep(REQUEST_DELAY)
-                image_url = await fetch_item_detail(client, branch, slug, sku)
+                image_url  = await fetch_item_detail(client, branch, slug, sku)
                 product_id = insert_product(db, item, vendor, branch, subcategory, image_url)
                 log.info("%s  + new product: %s (slug=%s)", prefix, item.get("title"), slug)
 
-            insert_price_history(db, product_id, vendor.id, item)
+            record_price(db, product_id, vendor.id, item, run_id)
 
         except Exception as exc:
-            log.error("%s  error on slug=%s sku=%s: %s", prefix, item.get("slug"), sku, exc)
+            log.error("%s  error on slug=%s sku=%s: %s", prefix, slug, sku, exc)
             continue
 
 
+# ── orchestration ─────────────────────────────────────────────────────────────
+
 async def run(db: Client) -> None:
-    vendors    = load_vendors(db)
-    categories = load_categories(db)
+    run_id = create_scrape_run(db)
+    log.info("Scrape run %s started", run_id)
 
-    log.info("Loaded %d vendors, %d scrapeable categories", len(vendors), len(categories))
+    try:
+        vendors    = load_vendors(db)
+        categories = load_categories(db)
 
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        for vendor in vendors:
-            branches = load_branches(db, vendor.id)
-            if not branches:
-                log.warning("No branches for vendor %s, skipping", vendor.name)
-                continue
+        # Preload all subcategories once — grouped by category_id
+        subcats_by_cat = load_all_subcategories(db)
 
-            for branch in branches:
-                for category in categories:
-                    subcategories = load_subcategories(db, category.id)
-                    if not subcategories:
-                        continue
+        log.info(
+            "Loaded %d vendors, %d scrapeable categories",
+            len(vendors), len(categories),
+        )
 
-                    for subcategory in subcategories:
-                        await scrape_subcategory(
-                            client, db, vendor, branch, category, subcategory
-                        )
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            for vendor in vendors:
+                branches = load_branches(db, vendor.id)
+                if not branches:
+                    log.warning("No branches for vendor %s, skipping", vendor.name)
+                    continue
+
+                # Only scrape subcategories this vendor actually carries
+                vendor_sub_ids = load_vendor_subcategory_ids(db, vendor.id)
+                log.info(
+                    "%s — %d subcategories in scope",
+                    vendor.name, len(vendor_sub_ids),
+                )
+
+                for branch in branches:
+                    for category in categories:
+                        subcategories = [
+                            s for s in subcats_by_cat.get(category.id, [])
+                            if s.id in vendor_sub_ids
+                        ]
+                        for subcategory in subcategories:
+                            await scrape_subcategory(
+                                client, db, vendor, branch,
+                                category, subcategory, run_id,
+                            )
+
+        finish_scrape_run(db, run_id, "done")
+        log.info("Scrape run %s finished successfully", run_id)
+
+    except Exception as exc:
+        finish_scrape_run(db, run_id, "error")
+        log.error("Scrape run %s failed: %s", run_id, exc)
+        raise
 
 
 # ── entry point ───────────────────────────────────────────────────────────────

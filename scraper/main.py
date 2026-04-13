@@ -39,8 +39,12 @@ SUPABASE_URL  = os.environ["SUPABASE_URL"]
 SUPABASE_KEY  = os.environ["SUPABASE_KEY"]
 
 BASE_URL      = "https://www.talabat.com/_next/data/manifests"
-HEADERS       = {"User-Agent": "Mozilla/5.0"}
+HEADERS       = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"}
 REQUEST_DELAY = 1.5  # seconds between every HTTP request
+
+# Optional: set HTTPS_PROXY in .env to route through a residential proxy
+# e.g. HTTPS_PROXY=http://user:pass@proxy.example.com:8080
+PROXY = os.environ.get("HTTPS_PROXY")
 
 logging.basicConfig(
     level=logging.INFO,
@@ -387,7 +391,7 @@ async def run(db: Client) -> None:
             len(vendors), len(categories),
         )
 
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(timeout=30.0, proxy=PROXY) as client:
             for vendor in vendors:
                 branches = load_branches(db, vendor.id)
                 if not branches:

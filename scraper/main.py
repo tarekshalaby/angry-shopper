@@ -41,7 +41,7 @@ SUPABASE_KEY  = os.environ["SUPABASE_KEY"]
 
 BASE_URL      = "https://www.talabat.com/_next/data/manifests"
 HEADERS       = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"}
-REQUEST_DELAY = 1.5  # seconds between every HTTP request
+REQUEST_DELAY = 0.75  # seconds between requests — tuned down from 1.5s; increase if 403s appear
 
 # Optional: set WEBSHARE_API_KEY in .env to route through Webshare proxies.
 # The scraper fetches the live proxy list at startup and rotates on failure.

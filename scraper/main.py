@@ -23,6 +23,7 @@ Environment variables (from .env):
 import asyncio
 import logging
 import os
+import random
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -42,9 +43,9 @@ BASE_URL      = "https://www.talabat.com/_next/data/manifests"
 HEADERS       = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"}
 REQUEST_DELAY = 1.5  # seconds between every HTTP request
 
-# Optional: set HTTPS_PROXY in .env to route through a residential proxy
-# e.g. HTTPS_PROXY=http://user:pass@proxy.example.com:8080
-PROXY = os.environ.get("HTTPS_PROXY")
+# Optional: set WEBSHARE_API_KEY in .env to route through Webshare proxies.
+# The scraper fetches the live proxy list at startup and rotates on failure.
+WEBSHARE_API_KEY = os.environ.get("WEBSHARE_API_KEY")
 
 logging.basicConfig(
     level=logging.INFO,
@@ -287,6 +288,38 @@ def record_price(
     ).execute()
 
 
+# ── proxy helpers ─────────────────────────────────────────────────────────────
+
+def fetch_proxy_list() -> list[str]:
+    """Fetch all active proxies from Webshare and return as proxy URLs.
+
+    Returns an empty list when WEBSHARE_API_KEY is not set (direct connection).
+    """
+    if not WEBSHARE_API_KEY:
+        return []
+    try:
+        resp = httpx.get(
+            "https://proxy.webshare.io/api/v2/proxy/list/",
+            params={"mode": "direct", "page_size": 100},
+            headers={"Authorization": f"Token {WEBSHARE_API_KEY}"},
+            timeout=15.0,
+        )
+        resp.raise_for_status()
+        proxies = [
+            f"http://{p['username']}:{p['password']}@{p['proxy_address']}:{p['port']}"
+            for p in resp.json()["results"]
+        ]
+        log.info("Loaded %d Webshare proxies", len(proxies))
+        return proxies
+    except Exception as exc:
+        log.warning("Could not fetch Webshare proxy list: %s — running direct", exc)
+        return []
+
+
+def make_client(proxy: str | None) -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=30.0, proxy=proxy)
+
+
 # ── core scrape loop ──────────────────────────────────────────────────────────
 
 async def scrape_subcategory(
@@ -391,8 +424,17 @@ async def run(db: Client) -> None:
             len(vendors), len(categories),
         )
 
-        async with httpx.AsyncClient(timeout=30.0, proxy=PROXY) as client:
-            for vendor in vendors:
+        proxies = fetch_proxy_list()
+        # Shuffle so concurrent runs don't all hit the same proxy first
+        random.shuffle(proxies)
+
+        for vendor_idx, vendor in enumerate(vendors):
+            # Each vendor gets a different proxy (round-robin)
+            proxy = proxies[vendor_idx % len(proxies)] if proxies else None
+            if proxy:
+                log.info("%s — using proxy %s", vendor.name, proxy.split("@")[-1])
+
+            async with make_client(proxy) as client:
                 branches = load_branches(db, vendor.id)
                 if not branches:
                     log.warning("No branches for vendor %s, skipping", vendor.name)

@@ -213,22 +213,21 @@ def load_vendor_subcategory_ids(db: Client, vendor_id: str) -> set[str]:
     return {r["subcategory_id"] for r in rows}
 
 
-def product_exists(db: Client, slug: str, vendor_id: str) -> str | None:
-    """Return the product's UUID if it already exists, else None.
+def load_known_products(db: Client, vendor_id: str) -> dict[str, str]:
+    """Load all known products for a vendor into memory.
 
-    Keyed on (slug, vendor_id) — not SKU — because the same physical product
-    has different SKUs across vendors but always shares the same slug.
+    Returns {slug: product_uuid}. Called once per vendor so that per-item
+    existence checks hit a dict instead of Supabase — eliminates the biggest
+    bottleneck (one round-trip per item per page).
     """
     rows = (
         db.table("products")
-        .select("id")
-        .eq("slug", slug)
+        .select("id,slug")
         .eq("vendor_id", vendor_id)
-        .limit(1)
         .execute()
         .data
     )
-    return rows[0]["id"] if rows else None
+    return {r["slug"]: r["id"] for r in rows}
 
 
 def insert_product(
@@ -330,6 +329,7 @@ async def scrape_subcategory(
     category: Category,
     subcategory: Subcategory,
     run_id: str,
+    known_products: dict[str, str],
 ) -> None:
     prefix = f"[{vendor.name} → {branch.name} → {category.name} → {subcategory.name}]"
 
@@ -346,11 +346,10 @@ async def scrape_subcategory(
     items      = items_data.get("items", [])
 
     if not items and page_count == 0:
-        # Subcategory exists in DB but vendor has no items here — skip silently.
         return
 
     log.info("%s page 1/%d — %d items", prefix, page_count, len(items))
-    await _process_items(client, db, vendor, branch, subcategory, items, prefix, run_id)
+    await _process_items(client, db, vendor, branch, subcategory, items, prefix, run_id, known_products)
 
     # ── remaining pages ────────────────────────────────────────────────────
     for page in range(2, page_count + 1):
@@ -368,7 +367,7 @@ async def scrape_subcategory(
             .get("items", [])
         )
         log.info("%s page %d/%d — %d items", prefix, page, page_count, len(items))
-        await _process_items(client, db, vendor, branch, subcategory, items, prefix, run_id)
+        await _process_items(client, db, vendor, branch, subcategory, items, prefix, run_id, known_products)
 
 
 async def _process_items(
@@ -380,7 +379,10 @@ async def _process_items(
     items: list[dict[str, Any]],
     prefix: str,
     run_id: str,
+    known_products: dict[str, str],  # slug → product_uuid, mutated in place
 ) -> None:
+    price_batch: list[dict[str, Any]] = []
+
     for item in items:
         sku  = str(item.get("sku", ""))
         slug = item.get("slug", "")
@@ -390,20 +392,41 @@ async def _process_items(
             continue
 
         try:
-            product_id = product_exists(db, slug, vendor.id)
+            product_id = known_products.get(slug)
 
             if product_id is None:
                 # New product — fetch image then insert
                 await asyncio.sleep(REQUEST_DELAY)
                 image_url  = await fetch_item_detail(client, branch, slug, sku)
                 product_id = insert_product(db, item, vendor, branch, subcategory, image_url)
+                known_products[slug] = product_id  # cache it
                 log.info("%s  + new product: %s (slug=%s)", prefix, item.get("title"), slug)
 
-            record_price(db, product_id, vendor.id, item, run_id)
+            price_batch.append({
+                "product_id":     product_id,
+                "vendor_id":      vendor.id,
+                "price":          item.get("price"),
+                "original_price": item.get("originalPrice"),
+                "discount":       item.get("discount"),
+                "discount_pct":   item.get("discountPercentage"),
+                "stock_amount":   item.get("stockAmount"),
+                "run_id":         run_id,
+            })
 
         except Exception as exc:
             log.error("%s  error on slug=%s sku=%s: %s", prefix, slug, sku, exc)
             continue
+
+    # Batch-insert all price rows for this page in one request
+    if price_batch:
+        try:
+            db.table("price_history").upsert(
+                price_batch,
+                on_conflict="product_id,vendor_id,run_id",
+                ignore_duplicates=True,
+            ).execute()
+        except Exception as exc:
+            log.error("%s  price batch insert failed: %s", prefix, exc)
 
 
 # ── orchestration ─────────────────────────────────────────────────────────────
@@ -447,6 +470,11 @@ async def run(db: Client) -> None:
                     vendor.name, len(vendor_sub_ids),
                 )
 
+                # Load all known products for this vendor into memory once.
+                # Per-item DB lookups were the main runtime bottleneck.
+                known_products = load_known_products(db, vendor.id)
+                log.info("%s — %d products already in DB", vendor.name, len(known_products))
+
                 for branch in branches:
                     for category in categories:
                         subcategories = [
@@ -457,6 +485,7 @@ async def run(db: Client) -> None:
                             await scrape_subcategory(
                                 client, db, vendor, branch,
                                 category, subcategory, run_id,
+                                known_products,
                             )
 
         finish_scrape_run(db, run_id, "done")

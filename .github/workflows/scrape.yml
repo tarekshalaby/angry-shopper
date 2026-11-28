@@ -35,6 +35,6 @@ jobs:
           wait $metro || status=1
           exit $status
 
-      - name: Link products across stores
+      - name: Build catalog (classify, link stores, deals, stats)
         if: always()
-        run: python scraper/link_products.py
+        run: python scraper/build_catalog.py

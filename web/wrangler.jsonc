@@ -14,8 +14,13 @@
 			"service": "angry-shopper"
 		}
 	],
+	"routes": [
+		{ "pattern": "theangryshopper.com", "custom_domain": true },
+		{ "pattern": "www.theangryshopper.com", "custom_domain": true }
+	],
 	"vars": {
-		"NEXT_PUBLIC_SUPABASE_URL": "https://ccqcgcdcsnyzklfyoxec.supabase.co"
+		"NEXT_PUBLIC_SUPABASE_URL": "https://ccqcgcdcsnyzklfyoxec.supabase.co",
+		"NEXT_PUBLIC_SITE_URL": "https://theangryshopper.com"
 	}
 	// SUPABASE_SERVICE_KEY is a secret: `npx wrangler secret put SUPABASE_SERVICE_KEY`
 }

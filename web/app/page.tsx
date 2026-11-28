@@ -1,98 +1,129 @@
 import { Suspense } from 'react'
-import Link from 'next/link'
-import { SearchBar } from '@/components/SearchBar'
-import { ProductCard } from '@/components/ProductCard'
-import { getBestDeals, getBestComparisons } from '@/lib/queries'
-import { CATEGORIES, VENDORS, VENDOR_COLOR } from '@/lib/constants'
+import { AisleGrid, HowItWorks, StoreLogoRow, StoreRankingCard } from '@/components/Blocks'
+import { HeroExample } from '@/components/HeroExample'
+import { Container, Shelf } from '@/components/Layout'
+import { SearchBox } from '@/components/SearchBox'
+import { ArrowDownIcon, ClockIcon, TagIcon } from '@/components/icons'
+import { dealShelf, getOverview, getStoreStats, listItems } from '@/lib/catalog'
+import { checked, count } from '@/lib/format'
 
-// No ISR cache on Cloudflare Workers, so render per request instead of prerendering stale data.
+// Rendered per request: Cloudflare Workers has no ISR cache configured, and data changes daily.
 export const dynamic = 'force-dynamic'
 
-export default async function HomePage() {
-  const [comparisons, deals] = await Promise.all([
-    getBestComparisons(6),
-    getBestDeals(6),
+const STAPLE_AISLES = ['dairy-eggs', 'pantry', 'household']
+
+export default async function Home() {
+  const [overview, stats, hero, drops, gaps, sales, ...staples] = await Promise.all([
+    getOverview(),
+    getStoreStats(),
+    listItems({ deal: 'gap', sort: 'best', limit: 60 }),
+    dealShelf('drop', 12),
+    dealShelf('gap', 12),
+    dealShelf('sale', 12),
+    ...STAPLE_AISLES.map(aisle => listItems({ aisle, deal: 'gap', limit: 12 })),
   ])
+  // Showcase: a strong, everyday deal sold at 3+ stores.
+  const heroPick = hero.items.find(i => i.n_stores >= 3 && !['beauty', 'household'].includes(i.aisle)) ?? hero.items[0]
+  const aisleLabel = (slug: string) => overview.taxonomy.find(a => a.slug === slug)?.label ?? slug
 
   return (
-    <div className="space-y-10">
-      {/* ── Hero ──────────────────────────────────────────────────────────── */}
-      <div className="text-center space-y-4 pt-4">
-        <h1 className="text-3xl font-bold text-gray-900 tracking-tight">
-          Find the cheapest price in Cairo
-        </h1>
-        <p className="text-gray-400 text-sm">
-          Comparing{' '}
-          {VENDORS.map((v, i) => (
-            <span key={v}>
-              <span className="font-semibold" style={{ color: VENDOR_COLOR[v] }}>{v}</span>
-              {i < VENDORS.length - 2 ? ', ' : i === VENDORS.length - 2 ? ' & ' : ''}
-            </span>
-          ))}
-        </p>
-        <div className="max-w-xl mx-auto">
-          <Suspense>
-            <SearchBar placeholder='Try "milk", "yogurt", "pasta"…' autoFocus />
-          </Suspense>
-        </div>
-      </div>
-
-      {/* ── Best comparisons ──────────────────────────────────────────────── */}
-      {comparisons.length > 0 && (
-        <div>
-          <div className="mb-4">
-            <h2 className="text-xs font-bold uppercase tracking-widest text-gray-400">
-              Best savings across stores
-            </h2>
-            <p className="text-xs text-gray-400 mt-0.5">
-              Same product — biggest price gap between stores
-            </p>
+    <>
+      <section className="border-b border-line bg-[radial-gradient(ellipse_at_top_right,#ffe1d6_0%,transparent_55%)]">
+        <Container className="grid items-center gap-10 py-5 sm:py-14 lg:grid-cols-[minmax(0,7fr)_minmax(0,4fr)]">
+          <div>
+          <p className="inline-flex items-center gap-1.5 rounded-full bg-card px-3 py-1 text-xs font-semibold text-muted ring-1 ring-line">
+            <ClockIcon size={14} /> Prices checked {checked(overview.checked_at)}
+          </p>
+          <h1 className="mt-3 max-w-3xl font-display text-[29px] font-extrabold leading-[1.03] tracking-tight sm:mt-4 sm:text-6xl">
+            Stop overpaying for groceries in Cairo.
+          </h1>
+          <p className="mt-2 max-w-2xl text-[14px] text-ink-2 sm:mt-3 sm:text-lg">
+            We compare <b className="tabular">{count(overview.offers)}</b> prices across five supermarkets every
+            morning and show you where each item is cheapest today.
+          </p>
+          <div className="mt-4 max-w-2xl sm:mt-6">
+            <Suspense>
+              <SearchBox size="lg" placeholder="Milk, rice, Nescafé, diapers…" />
+            </Suspense>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {comparisons.map(card => (
-              <ProductCard key={card.id} card={card} />
+          <div className="mt-4 sm:mt-5">
+            <StoreLogoRow />
+          </div>
+          <dl className="mt-4 grid max-w-2xl grid-cols-3 gap-2 sm:mt-6">
+            {[
+              { n: overview.compare, label: 'items at 2+ stores' },
+              { n: overview.on_sale, label: 'on sale today' },
+              overview.drops > 0
+                ? { n: overview.drops, label: 'price drops this week' }
+                : { n: overview.items, label: 'products tracked' },
+            ].map(s => (
+              <div key={s.label} className="rounded-2xl bg-card/80 px-3 py-2.5 ring-1 ring-line">
+                <dt className="sr-only">{s.label}</dt>
+                <dd className="font-display text-xl font-extrabold leading-none tabular sm:text-3xl">{count(s.n)}</dd>
+                <dd className="mt-1 text-[11px] font-medium leading-tight text-muted sm:text-xs">{s.label}</dd>
+              </div>
             ))}
+          </dl>
           </div>
-        </div>
-      )}
+          {heroPick && (
+            <div className="hidden lg:block">
+              <HeroExample item={heroPick} />
+            </div>
+          )}
+        </Container>
+      </section>
 
-      {/* ── Category grid ─────────────────────────────────────────────────── */}
-      <div>
-        <h2 className="text-xs font-bold uppercase tracking-widest text-gray-400 mb-4">
-          Browse by category
-        </h2>
-        <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-6 gap-3">
-          {CATEGORIES.map(cat => (
-            <Link
-              key={cat.slug}
-              href={`/category/${encodeURIComponent(cat.slug)}`}
-              className="flex flex-col items-center gap-2 bg-white rounded-2xl border border-gray-100 p-4 hover:border-gray-200 hover:shadow-sm transition-all text-center"
-            >
-              <span className="text-2xl">{cat.emoji}</span>
-              <span className="text-xs font-medium text-gray-700">{cat.label}</span>
-            </Link>
-          ))}
-        </div>
-      </div>
+      <Container className="mt-8 space-y-10 sm:mt-10 sm:space-y-12">
+        <Shelf
+          items={drops}
+          emphasis="drop"
+          title="Just got cheaper"
+          subtitle="Prices that dropped in the last 7 days"
+          href="/deals?type=drop"
+          icon={<ArrowDownIcon size={22} className="text-save" />}
+        />
+        <Shelf
+          items={gaps}
+          emphasis="gap"
+          title="Same item, cheaper elsewhere"
+          subtitle="Identical products with the biggest price gap between stores"
+          href="/deals?type=gap"
+        />
+        <Shelf
+          items={sales}
+          emphasis="sale"
+          title="Biggest discounts today"
+          subtitle="Store promotions, biggest cut off the usual price first"
+          href="/deals?type=sale"
+          icon={<TagIcon size={20} className="text-angry" />}
+        />
 
-      {/* ── Best deals ────────────────────────────────────────────────────── */}
-      {deals.length > 0 && (
-        <div>
-          <div className="mb-4">
-            <h2 className="text-xs font-bold uppercase tracking-widest text-gray-400">
-              Best deals today
-            </h2>
-            <p className="text-xs text-gray-400 mt-0.5">
-              Biggest discounts right now
-            </p>
+        <section>
+          <div className="mb-3">
+            <h2 className="font-display text-xl font-extrabold tracking-tight sm:text-2xl">Browse the aisles</h2>
+            <p className="mt-0.5 text-sm text-muted">No searching needed: pick an aisle, then a shelf.</p>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {deals.map(card => (
-              <ProductCard key={card.id} card={card} />
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
+          <AisleGrid aisles={overview.taxonomy} compact />
+        </section>
+
+        <StoreRankingCard stats={stats} />
+
+        {STAPLE_AISLES.map((aisle, i) => (
+          <Shelf
+            key={aisle}
+            items={staples[i].items}
+            emphasis="gap"
+            title={`${aisleLabel(aisle)}: where to save`}
+            subtitle="Everyday items with the biggest gap between stores"
+            href={`/aisles/${aisle}?sort=saving&compare=1`}
+          />
+        ))}
+
+        <section>
+          <h2 className="mb-3 font-display text-xl font-extrabold tracking-tight sm:text-2xl">How it works</h2>
+          <HowItWorks />
+        </section>
+      </Container>
+    </>
   )
 }

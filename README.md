@@ -18,7 +18,7 @@ Run each file in `supabase/migrations/` in order in the Supabase SQL editor.
 ```bash
 python scraper/magento.py          # Gourmet, Hyper One, Seoudi, Spinneys (~25 min)
 python scraper/metro.py            # Metro (~10 min)
-python scraper/link_products.py    # match products across stores
+python scraper/build_catalog.py    # classify, match across stores, compute deals
 ```
 
 `magento.py` accepts store slugs (`python scraper/magento.py gourmet`) and `--dry-run`.
@@ -33,7 +33,9 @@ gh workflow run scrape.yml
 ## Frontend
 
 ```bash
-cd web && npm install && npm run dev
+cd web && npm install && npm run dev      # local
+npm --prefix web run deploy               # Cloudflare Workers
 ```
 
-Needs `web/.env.local` with `NEXT_PUBLIC_SUPABASE_URL` and `SUPABASE_SERVICE_KEY`.
+Needs `web/.env.local` with `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SERVICE_KEY` and
+`NEXT_PUBLIC_SITE_URL`. In production `SUPABASE_SERVICE_KEY` is a Worker secret.

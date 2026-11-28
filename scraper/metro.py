@@ -7,6 +7,7 @@ Usage:
 
 import argparse
 import asyncio
+import html
 import logging
 import os
 import re
@@ -54,10 +55,10 @@ CARD_RE = re.compile(
 )
 
 
-def parse_page(html: str, category: str) -> tuple[list[dict[str, Any]], int]:
-    last_page = max((int(p) for p in re.findall(r"[?&]page=(\d+)", html)), default=1)
+def parse_page(page_html: str, category: str) -> tuple[list[dict[str, Any]], int]:
+    last_page = max((int(p) for p in re.findall(r"[?&]page=(\d+)", page_html)), default=1)
     items: list[dict[str, Any]] = []
-    for ext_id, card in CARD_RE.findall(html):
+    for ext_id, card in CARD_RE.findall(page_html):
         url_m = re.search(r'href="(https://www\.metro-markets\.com/product/[^"]+)"', card)
         name_m = re.search(r"<h5>(.*?)</h5>", card, re.DOTALL)
         after_m = re.search(r'class="after"[^>]*>\s*([\d.]+)', card)
@@ -74,8 +75,10 @@ def parse_page(html: str, category: str) -> tuple[list[dict[str, Any]], int]:
         items.append({
             "sku": ext_id,
             "barcode": None,
-            "title": re.sub(r"\s+", " ", name_m.group(1)).strip(),
+            "title": html.unescape(re.sub(r"\s+", " ", name_m.group(1)).strip()),
+            "brand": None,
             "category": category,
+            "subcategory": None,
             "url": url_m.group(1),
             "image_url": img_m.group(1) if img_m else None,
             "price": round(price, 2),

@@ -12,7 +12,7 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
 | Scrapers | Python 3.12, `httpx` (async), `supabase-py` |
 | Database | Supabase free tier (PostgreSQL), project ref `ccqcgcdcsnyzklfyoxec` |
 | Schedule | GitHub Actions, daily 03:00 UTC (`.github/workflows/scrape.yml`) |
-| Frontend | Next.js 16 App Router in `web/` (see `web/AGENTS.md`) |
+| Frontend | Next.js 16 App Router in `web/`, deployed to Cloudflare Workers via OpenNext |
 
 ---
 
@@ -38,25 +38,36 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
 ```
 scraper/magento.py        → Gourmet, Hyper One, Seoudi, Spinneys (concurrently)
 scraper/metro.py          → Metro
-scraper/link_products.py  → product_links (barcode, then title) + products.group_id
+scraper/build_catalog.py  → classify, link stores, deals, stats → `catalog` + `site_stats`
 ```
-Shared DB code: `scraper/store_db.py`.
+- `store_db.py`: shared upsert / change-only price history.
+- `parse.py`: pack size, pack count, unit price, name tokens from titles.
+- `taxonomy.py`: 14 aisles / shelves. Rules first (store category → candidate aisles,
+  keyword rules → shelf), then a naive Bayes model trained on rule results fills in
+  promo/missing categories and excludes non-grocery (electronics, homeware, toys).
+- Linking: barcode edges first, then strict title edges (same first word, same pack
+  size & numbers, Jaccard ≥ 0.75 with only "noise" words differing). Greedy merge; a
+  group never has two products from one store or prices more than ~2× apart.
+- Deals: `gap_score` (cheaper elsewhere), `sale_score` (store promo, weighed items with
+  40%+ "discounts" ignored), `drop_score` (our own 7-day history). Non-food weighted 0.6.
 
 **Price storage rule:** `products` holds the current price (updated in place every run).
 A `price_history` row is written only when a product is new or its price changed.
 This keeps the DB well under the 0.5 GB free limit — the old "insert every run" design hit 2 GB.
-
----
 
 ## Database
 
 Migrations in `supabase/migrations/` (run in the Supabase SQL editor). `supabase/legacy_v1/`
 holds the old Talabat-era schema for reference only.
 
-- `vendors`, `products` (unique `vendor_id, sku`; `barcode`, `group_id`, current price, `last_seen_at`)
-- `price_history` (change-only), `product_links`, `scrape_runs`
-- Views: `latest_prices` (products seen in last 3 days), `previous_prices`, `group_summary`
-- RPC: `set_product_groups(groups jsonb, reset bool)` — used by the linker
+- `vendors`, `products` (unique `vendor_id, sku`; `num` public id, `barcode`, `group_id`,
+  aisle/shelf, parsed size, current price, `last_seen_at`)
+- `price_history` (change-only), `scrape_runs`
+- `catalog`: one row per comparable item (group), everything the site lists — the site
+  reads only this, `site_stats` (overview + taxonomy, store stats), `store_index`, and
+  `price_history` for charts
+- RPC: `set_product_attrs(rows jsonb)` — used by build_catalog.py
+- `product_links` and the `latest_prices` view are legacy (unused)
 - RLS is on for every table; only the service-role key (scrapers + server-side frontend) reads/writes.
 
 ---
@@ -68,3 +79,14 @@ holds the old Talabat-era schema for reference only.
 - Errors: log and continue — one store failing never stops the others
 - Secrets via env vars (`SUPABASE_URL`, `SUPABASE_KEY`; web uses `NEXT_PUBLIC_SUPABASE_URL`,
   `SUPABASE_SERVICE_KEY`), loaded with `python-dotenv` locally and repo secrets in Actions
+
+---
+
+## Website (web/)
+
+Mobile-first, bottom tab bar on phones. Pages: `/` (deals-led home), `/deals?type=gap|sale|drop`,
+`/aisles`, `/aisles/[aisle]`, `/aisles/[aisle]/[shelf]`, `/p/[num]/[slug]`, `/stores`,
+`/stores/[store]`, `/search`, `/list` (localStorage shopping list + `/api/items`), `/about`.
+All pages render per request (`force-dynamic`): there's no ISR cache on Workers.
+Deploy: `npm --prefix web run deploy` (needs `wrangler` login; `SUPABASE_SERVICE_KEY` is a
+Worker secret, `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SITE_URL` are build-time values).

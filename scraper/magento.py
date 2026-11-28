@@ -77,7 +77,10 @@ ITEM_FIELDS = """
     final_price { value }
   } }
 """
-CUSTOM_ATTRS = "custom_attributesV2 { items { code ... on AttributeValue { value } } }"
+CUSTOM_ATTRS = (
+    "custom_attributesV2 { items { code ... on AttributeValue { value } "
+    "... on AttributeSelectedOptions { selected_options { label } } } }"
+)
 
 
 # ── parsing ───────────────────────────────────────────────────────────────────
@@ -103,16 +106,17 @@ PROMO_RE = re.compile(
 )
 
 
-def top_category(categories: list[dict[str, Any]] | None) -> str | None:
-    """Top-level aisle of the product's deepest non-promotional category."""
+def category_path(categories: list[dict[str, Any]] | None) -> tuple[str | None, str | None]:
+    """(top-level aisle, deepest category) of the product's deepest non-promotional category."""
     if not categories:
-        return None
+        return None, None
     names = {c["url_path"]: c["name"].strip() for c in categories if c.get("url_path")}
     for c in sorted(categories, key=lambda c: -(c.get("level") or 0)):
         root = names.get((c.get("url_path") or "").split("/")[0])
         if root and not PROMO_RE.search(root):
-            return root
-    return None
+            leaf = c["name"].strip()
+            return root, (leaf if leaf != root else None)
+    return None, None
 
 
 def parse_item(store: Store, item: dict[str, Any]) -> dict[str, Any] | None:
@@ -126,19 +130,25 @@ def parse_item(store: Store, item: dict[str, Any]) -> dict[str, Any] | None:
         return None
 
     barcode = as_barcode(item["sku"])
+    brand: str | None = None
     if store.barcode_attr:
-        attrs = {a["code"]: a.get("value") for a in (item.get("custom_attributesV2") or {}).get("items", [])}
-        barcode = as_barcode(attrs.get(store.barcode_attr)) or barcode
+        attrs = {a["code"]: a for a in (item.get("custom_attributesV2") or {}).get("items", [])}
+        barcode = as_barcode((attrs.get(store.barcode_attr) or {}).get("value")) or barcode
+        options = (attrs.get("product_brand_id") or {}).get("selected_options") or []
+        brand = options[0]["label"].strip() if options else None
 
     image = (item.get("small_image") or {}).get("url") or None
     if image and "placeholder" in image:
         image = None
+    category, subcategory = category_path(item.get("categories"))
 
     return {
         "sku": item["sku"],
         "barcode": barcode,
         "title": item["name"].strip(),
-        "category": top_category(item.get("categories")),
+        "brand": brand,
+        "category": category,
+        "subcategory": subcategory,
         "url": store.product_url.format(url_key=item["url_key"], url_suffix=item.get("url_suffix") or "")
                if item.get("url_key") else None,
         "image_url": image,

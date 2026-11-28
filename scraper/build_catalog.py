@@ -31,6 +31,7 @@ from parse import (
     NOISE, Size, clean_title, jaccard, name_tokens, other_numbers, parse_size,
     sizes_compatible, unit_price,
 )
+from store_db import split_on_timeout
 from taxonomy import AISLES, STRICT_AISLES, ShelfModel, classify, fallback_rules
 
 load_dotenv()
@@ -52,8 +53,8 @@ NON_FOOD_AISLES = {"household", "beauty", "baby", "pets"}
 BARCODE_PRICE_RATIO = 2.2
 TITLE_PRICE_RATIO = 1.6
 TITLE_MIN_JACCARD = 0.75
-BATCH = 500
-ATTR_BATCH = 2000
+BATCH = 250
+ATTR_BATCH = 1000
 
 # Preferred source for display titles/images: stores with clean, consistently cased names.
 TITLE_PREFERENCE = ["seoudi", "hyperone", "gourmet", "metro", "spinneys"]
@@ -517,11 +518,17 @@ def main() -> int:
         for it in items
     ]
     for start in range(0, len(attrs), ATTR_BATCH):
-        db.rpc("set_product_attrs", {"rows": attrs[start:start + ATTR_BATCH]}).execute()
+        split_on_timeout(
+            lambda batch: [db.rpc("set_product_attrs", {"rows": batch}).execute()],
+            attrs[start:start + ATTR_BATCH],
+        )
     log.info("Updated attributes for %d products", len(attrs))
 
     for start in range(0, len(rows), BATCH):
-        db.table("catalog").upsert(rows[start:start + BATCH], on_conflict="key").execute()
+        split_on_timeout(
+            lambda batch: [db.table("catalog").upsert(batch, on_conflict="key").execute()],
+            rows[start:start + BATCH],
+        )
     db.table("catalog").delete().lt("built_at", built_at).execute()
     log.info("Wrote %d catalog rows", len(rows))
 

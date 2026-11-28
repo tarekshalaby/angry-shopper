@@ -2,7 +2,7 @@
 
 import logging
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 from postgrest.exceptions import APIError
 from supabase import Client
@@ -41,16 +41,23 @@ def price_changed(old: dict[str, Any] | None, new: dict[str, Any]) -> bool:
     )
 
 
-def upsert_products(db: Client, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Upsert a batch; on a statement timeout, split it in half and retry each half."""
+def split_on_timeout(write: Callable[[list[dict[str, Any]]], list[Any]],
+                     rows: list[dict[str, Any]]) -> list[Any]:
+    """Run a batch write; on a statement timeout (free-tier compute), split it in half and retry."""
     try:
-        return db.table("products").upsert(rows, on_conflict="vendor_id,sku").execute().data
+        return write(rows)
     except APIError as e:
         if e.code != "57014" or len(rows) <= MIN_BATCH:
             raise
-        log.warning("Upsert of %d rows timed out, retrying in halves", len(rows))
+        log.warning("Write of %d rows timed out, retrying in halves", len(rows))
         mid = len(rows) // 2
-        return upsert_products(db, rows[:mid]) + upsert_products(db, rows[mid:])
+        return split_on_timeout(write, rows[:mid]) + split_on_timeout(write, rows[mid:])
+
+
+def upsert_products(db: Client, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return split_on_timeout(
+        lambda batch: db.table("products").upsert(batch, on_conflict="vendor_id,sku").execute().data, rows
+    )
 
 
 def save_products(db: Client, label: str, vendor_id: str, items: list[dict[str, Any]]) -> int:

@@ -4,11 +4,13 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
+from postgrest.exceptions import APIError
 from supabase import Client
 
 log = logging.getLogger(__name__)
 
-DB_BATCH = 500
+DB_BATCH = 250
+MIN_BATCH = 25
 
 
 def utcnow() -> str:
@@ -39,6 +41,18 @@ def price_changed(old: dict[str, Any] | None, new: dict[str, Any]) -> bool:
     )
 
 
+def upsert_products(db: Client, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Upsert a batch; on a statement timeout, split it in half and retry each half."""
+    try:
+        return db.table("products").upsert(rows, on_conflict="vendor_id,sku").execute().data
+    except APIError as e:
+        if e.code != "57014" or len(rows) <= MIN_BATCH:
+            raise
+        log.warning("Upsert of %d rows timed out, retrying in halves", len(rows))
+        mid = len(rows) // 2
+        return upsert_products(db, rows[:mid]) + upsert_products(db, rows[mid:])
+
+
 def save_products(db: Client, label: str, vendor_id: str, items: list[dict[str, Any]]) -> int:
     """
     Upsert products (keyed by vendor_id + sku) and insert a price_history row for
@@ -54,8 +68,8 @@ def save_products(db: Client, label: str, vendor_id: str, items: list[dict[str, 
     rows = [{**i, "vendor_id": vendor_id, "last_seen_at": now} for i in items]
     sku_to_id: dict[str, str] = {}
     for start in range(0, len(rows), DB_BATCH):
-        res = db.table("products").upsert(rows[start:start + DB_BATCH], on_conflict="vendor_id,sku").execute()
-        sku_to_id.update({r["sku"]: r["id"] for r in res.data})
+        for r in upsert_products(db, rows[start:start + DB_BATCH]):
+            sku_to_id[r["sku"]] = r["id"]
 
     history = [
         {

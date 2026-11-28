@@ -1,16 +1,10 @@
 import { supabase } from './supabase'
-
-type PriceRow = {
-  product_id: string
-  price: number
-  original_price: number
-  discount_pct: number
-  scraped_at: string
-}
+import { CATEGORIES } from './constants'
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
 export type StorePrice = {
+  product_id: string
   vendor_name: string
   price: number
   original_price: number
@@ -18,14 +12,14 @@ export type StorePrice = {
   scraped_at: string
   prev_price: number | null
   prev_scraped_at: string | null
+  url: string | null
 }
 
 export type ProductCard = {
-  id: string
-  sku: string
+  id: string            // representative product id, used for /product/[id]
   title: string
   image_url: string | null
-  stores: StorePrice[]
+  stores: StorePrice[]  // one per vendor, cheapest first
   cheapest_vendor: string
   cheapest_price: number
 }
@@ -36,339 +30,201 @@ export type PricePoint = {
   vendor_name: string
 }
 
+type ProductRow = {
+  id: string
+  group_id: string | null
+  vendor_id: string
+  title: string
+  image_url: string | null
+  url: string | null
+}
+
+type PriceRow = {
+  product_id: string
+  price: number
+  original_price: number
+  discount_pct: number
+  scraped_at: string
+}
+
+// PostgREST filters go in the URL; keep id lists short enough to fit.
+const ID_CHUNK = 150
+
+function chunks<T>(items: T[], size = ID_CHUNK): T[][] {
+  const out: T[][] = []
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size))
+  return out
+}
+
+const groupKey = (p: { id: string; group_id: string | null }) => p.group_id ?? p.id
+
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-// Build a map of vendor_id → vendor_name
 async function vendorMap(): Promise<Record<string, string>> {
   const { data } = await supabase.from('vendors').select('id,name')
-  const map: Record<string, string> = {}
-  for (const v of data ?? []) map[v.id] = v.name
-  return map
+  return Object.fromEntries((data ?? []).map(v => [v.id, v.name]))
 }
 
-// Assemble StorePrice rows from joined product + latest_prices data,
-// enriched with previous price for change detection.
-async function enrichWithPriceChange(
-  storePrices: Omit<StorePrice, 'prev_price' | 'prev_scraped_at'>[],
-  productIds: string[],
-  productIdToVendorName: Record<string, string>
-): Promise<StorePrice[]> {
-  if (productIds.length === 0) return []
-  const { data: prev } = await supabase
-    .from('previous_prices')
-    .select('product_id, price, scraped_at')
-    .in('product_id', productIds)
-
-  const prevMap: Record<string, { price: number; scraped_at: string }> = {}
-  for (const p of prev ?? []) prevMap[p.product_id] = { price: p.price, scraped_at: p.scraped_at }
-
-  return storePrices.map((s, i) => ({
-    ...s,
-    prev_price: prevMap[productIds[i]]?.price ?? null,
-    prev_scraped_at: prevMap[productIds[i]]?.scraped_at ?? null,
-  }))
+async function fetchByIds<T>(table: string, columns: string, column: string, ids: string[]): Promise<T[]> {
+  const results = await Promise.all(
+    chunks(ids).map(c => supabase.from(table).select(columns).in(column, c))
+  )
+  return results.flatMap(r => (r.data ?? []) as T[])
 }
 
-// Group products into cards — linked products share one card
-async function buildCards(
-  products: Array<{ id: string; sku: string; title: string; image_url: string | null; vendor_id: string }>,
-  priceMap: Record<string, { price: number; original_price: number; discount_pct: number; scraped_at: string }>,
-  vmap: Record<string, string>
-): Promise<ProductCard[]> {
-  // Only keep products that have a current price
-  const available = products.filter(p => priceMap[p.id])
+/** Build comparison cards for the given group keys, preserving their order. */
+async function cardsForGroups(groupKeys: string[]): Promise<ProductCard[]> {
+  const keys = [...new Set(groupKeys)]
+  if (!keys.length) return []
 
-  if (available.length === 0) return []
-
-  // Fetch links for these products.
-  // Use two separate .in() queries instead of a single huge .or() to avoid
-  // URL-length limits when the ID list is large.
-  const ids = available.map(p => p.id)
-  const [{ data: linksA }, { data: linksB }] = await Promise.all([
-    supabase.from('product_links').select('product_a_id,product_b_id').in('product_a_id', ids),
-    supabase.from('product_links').select('product_a_id,product_b_id').in('product_b_id', ids),
+  const cols = 'id,group_id,vendor_id,title,image_url,url'
+  const [grouped, singles, vmap] = await Promise.all([
+    fetchByIds<ProductRow>('products', cols, 'group_id', keys),
+    fetchByIds<ProductRow>('products', cols, 'id', keys),
+    vendorMap(),
   ])
-  const links = [...(linksA ?? []), ...(linksB ?? [])]
+  const products = [...new Map([...grouped, ...singles].map(p => [p.id, p])).values()]
+  const ids = products.map(p => p.id)
 
-  // Build union-find clusters
-  const parent: Record<string, string> = {}
-  for (const id of ids) parent[id] = id
-  const find = (x: string): string =>
-    parent[x] === x ? x : (parent[x] = find(parent[x]))
-  const union = (a: string, b: string) => { parent[find(a)] = find(b) }
-  for (const l of links ?? []) {
-    if (find(l.product_a_id) !== find(l.product_b_id)) union(l.product_a_id, l.product_b_id)
+  const [prices, prevs] = await Promise.all([
+    fetchByIds<PriceRow>('latest_prices', 'product_id,price,original_price,discount_pct,scraped_at', 'product_id', ids),
+    fetchByIds<{ product_id: string; price: number; scraped_at: string }>(
+      'previous_prices', 'product_id,price,scraped_at', 'product_id', ids
+    ),
+  ])
+  const priceMap = new Map(prices.map(p => [p.product_id, p]))
+  const prevMap = new Map(prevs.map(p => [p.product_id, p]))
+
+  const byGroup = new Map<string, ProductRow[]>()
+  for (const p of products) {
+    if (!priceMap.has(p.id)) continue
+    const k = groupKey(p)
+    byGroup.set(k, [...(byGroup.get(k) ?? []), p])
   }
-
-  // Group by cluster root
-  const clusters: Record<string, typeof available> = {}
-  for (const p of available) {
-    const root = find(p.id)
-    clusters[root] = clusters[root] ?? []
-    clusters[root].push(p)
-  }
-
-  // Fetch prev prices for change detection
-  const prevData = await supabase
-    .from('previous_prices')
-    .select('product_id, price, scraped_at')
-    .in('product_id', ids)
-  const prevMap: Record<string, { price: number; scraped_at: string }> = {}
-  for (const p of prevData.data ?? []) prevMap[p.product_id] = p
 
   const cards: ProductCard[] = []
-  const seen = new Set<string>()
+  for (const key of keys) {
+    const members = byGroup.get(key)
+    if (!members) continue
 
-  for (const p of available) {
-    const root = find(p.id)
-    if (seen.has(root)) continue
-    seen.add(root)
-
-    const group = clusters[root]
-    const stores: StorePrice[] = group.map(g => {
-      const ph = priceMap[g.id]
-      return {
-        vendor_name:     vmap[g.vendor_id] ?? 'Unknown',
-        price:           ph.price,
-        original_price:  ph.original_price,
-        discount_pct:    ph.discount_pct,
+    // One entry per store: the cheapest listing if a store has duplicates.
+    const perVendor = new Map<string, StorePrice>()
+    for (const m of members) {
+      const ph = priceMap.get(m.id)!
+      const vendor = vmap[m.vendor_id] ?? 'Unknown'
+      const current = perVendor.get(vendor)
+      if (current && current.price <= ph.price) continue
+      perVendor.set(vendor, {
+        product_id:      m.id,
+        vendor_name:     vendor,
+        price:           Number(ph.price),
+        original_price:  Number(ph.original_price),
+        discount_pct:    Number(ph.discount_pct),
         scraped_at:      ph.scraped_at,
-        prev_price:      prevMap[g.id]?.price ?? null,
-        prev_scraped_at: prevMap[g.id]?.scraped_at ?? null,
-      }
-    }).sort((a, b) => a.price - b.price)
-
-    const cheapest = stores[0]
-    // Pick best title (from Talabat if available, otherwise whatever's first)
-    const best = group.find(g => vmap[g.vendor_id] !== 'Metro' || group.length === 1) ?? group[0]
+        prev_price:      prevMap.has(m.id) ? Number(prevMap.get(m.id)!.price) : null,
+        prev_scraped_at: prevMap.get(m.id)?.scraped_at ?? null,
+        url:             m.url,
+      })
+    }
+    const stores = [...perVendor.values()].sort((a, b) => a.price - b.price)
+    const rep = members.find(m => m.image_url) ?? members[0]
 
     cards.push({
-      id:              best.id,
-      sku:             best.sku,
-      title:           best.title,
-      image_url:       best.image_url ?? group.find(g => g.image_url)?.image_url ?? null,
+      id:              rep.id,
+      title:           rep.title,
+      image_url:       rep.image_url,
       stores,
-      cheapest_vendor: cheapest.vendor_name,
-      cheapest_price:  cheapest.price,
+      cheapest_vendor: stores[0].vendor_name,
+      cheapest_price:  stores[0].price,
     })
   }
-
   return cards
 }
+
+const summaryKeys = (data: { group_id: string }[] | null) => (data ?? []).map(r => r.group_id)
 
 // ── Public query functions ────────────────────────────────────────────────────
 
-/** Search products by title. Returns up to 60 grouped cards. */
-export async function searchProducts(query: string): Promise<ProductCard[]> {
-  const vmap = await vendorMap()
+/** Search by title; every word must appear. Multi-store items first. */
+export async function searchProducts(query: string, limit = 60): Promise<ProductCard[]> {
+  const words = query.trim().split(/\s+/).filter(Boolean).slice(0, 6)
+  if (!words.length) return []
 
-  const { data: products } = await supabase
-    .from('products')
-    .select('id,sku,title,image_url,vendor_id')
-    .ilike('title', `%${query}%`)
-    .limit(120)
+  let q = supabase.from('products').select('id,group_id')
+  for (const w of words) q = q.ilike('title', `%${w.replace(/[%_]/g, '')}%`)
+  const { data } = await q.limit(400)
 
-  if (!products?.length) return []
-
-  const ids = products.map(p => p.id)
-  const { data: prices } = await supabase
-    .from('latest_prices')
-    .select('product_id,price,original_price,discount_pct,scraped_at')
-    .in('product_id', ids)
-
-  const priceMap: Record<string, PriceRow> = {}
-  for (const p of prices ?? []) priceMap[p.product_id] = p
-
-  return buildCards(products, priceMap, vmap)
-}
-
-/** Best deals today — highest discount_pct from latest prices. */
-export async function getBestDeals(limit = 12): Promise<ProductCard[]> {
-  const vmap = await vendorMap()
-
-  const { data: prices } = await supabase
-    .from('latest_prices')
-    .select('product_id,price,original_price,discount_pct,scraped_at')
-    .gt('discount_pct', 5)
-    .order('discount_pct', { ascending: false })
-    .limit(limit * 3) // fetch extra to allow for grouping
-
-  if (!prices?.length) return []
-
-  const ids = prices.map(p => p.product_id)
-  const { data: products } = await supabase
-    .from('products')
-    .select('id,sku,title,image_url,vendor_id')
-    .in('id', ids)
-
-  const priceMap: Record<string, PriceRow> = {}
-  for (const p of prices) priceMap[p.product_id] = p
-
-  const cards = await buildCards(products ?? [], priceMap, vmap)
-  return cards.slice(0, limit)
-}
-
-/** Single product + all linked products, with full price history. */
-export async function getProductDetail(sku: string): Promise<{
-  card: ProductCard | null
-  history: PricePoint[]
-}> {
-  const vmap = await vendorMap()
-
-  // Find the product
-  const { data: product } = await supabase
-    .from('products')
-    .select('id,sku,title,image_url,vendor_id')
-    .eq('sku', sku)
-    .single()
-
-  if (!product) return { card: null, history: [] }
-
-  // Find all linked products
-  const { data: links } = await supabase
-    .from('product_links')
-    .select('product_a_id,product_b_id')
-    .or(`product_a_id.eq.${product.id},product_b_id.eq.${product.id}`)
-
-  const linkedIds = new Set<string>([product.id])
-  for (const l of links ?? []) {
-    linkedIds.add(l.product_a_id)
-    linkedIds.add(l.product_b_id)
-  }
-  const allIds = [...linkedIds]
-
-  // Latest prices
-  const { data: products } = await supabase
-    .from('products')
-    .select('id,sku,title,image_url,vendor_id')
-    .in('id', allIds)
-
-  const { data: prices } = await supabase
-    .from('latest_prices')
-    .select('product_id,price,original_price,discount_pct,scraped_at')
-    .in('product_id', allIds)
-
-  const priceMap: Record<string, PriceRow> = {}
-  for (const p of prices ?? []) priceMap[p.product_id] = p
-
-  const cards = await buildCards(products ?? [], priceMap, vmap)
-  const card = cards[0] ?? null
-
-  // Price history (last 30 days, all linked products)
-  const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString()
-  const { data: history } = await supabase
-    .from('price_history')
-    .select('product_id,vendor_id,price,scraped_at')
-    .in('product_id', allIds)
-    .gte('scraped_at', cutoff)
-    .order('scraped_at', { ascending: true })
-
-  const historyPoints: PricePoint[] = (history ?? []).map(h => ({
-    price:       h.price,
-    scraped_at:  h.scraped_at,
-    vendor_name: vmap[h.vendor_id] ?? 'Unknown',
-  }))
-
-  return { card, history: historyPoints }
-}
-
-/**
- * Products with the biggest price spread across stores — shows off the comparison value.
- * Returns multi-store cards sorted by absolute saving (highest first).
- */
-export async function getBestComparisons(limit = 8): Promise<ProductCard[]> {
-  const vmap = await vendorMap()
-
-  // Pull all linked product IDs (both sides of every link)
-  const { data: links } = await supabase
-    .from('product_links')
-    .select('product_a_id,product_b_id')
-    .limit(2000)
-
-  if (!links?.length) return []
-
-  const linkedIds = new Set<string>()
-  for (const l of links) {
-    linkedIds.add(l.product_a_id)
-    linkedIds.add(l.product_b_id)
-  }
-  const ids = [...linkedIds]
-
-  const [{ data: products }, { data: prices }] = await Promise.all([
-    supabase.from('products').select('id,sku,title,image_url,vendor_id').in('id', ids),
-    supabase
-      .from('latest_prices')
-      .select('product_id,price,original_price,discount_pct,scraped_at')
-      .in('product_id', ids),
-  ])
-
-  const priceMap: Record<string, PriceRow> = {}
-  for (const p of prices ?? []) priceMap[p.product_id] = p
-
-  const cards = await buildCards(products ?? [], priceMap, vmap)
-
-  // Keep only multi-store cards; sort by biggest absolute saving desc
+  const keys = [...new Set((data ?? []).map(groupKey))]
+  const cards = await cardsForGroups(keys)
   return cards
-    .filter(c => c.stores.length > 1)
-    .sort((a, b) => {
-      const sa = a.stores[a.stores.length - 1].price - a.stores[0].price
-      const sb = b.stores[b.stores.length - 1].price - b.stores[0].price
-      return sb - sa
-    })
+    .sort((a, b) => b.stores.length - a.stores.length)
     .slice(0, limit)
 }
 
-/**
- * Products in a category.
- *
- * slug is a partial match against the `categories.name` column (e.g. "beverage",
- * "dairy", "snack").  Falls back to a title keyword search if no category is found.
- */
+/** Same product at several stores, ranked by how much you save at the cheapest one. */
+export async function getBestComparisons(limit = 6): Promise<ProductCard[]> {
+  const { data } = await supabase.from('group_summary').select('group_id')
+    .gte('n_stores', 2).gte('min_price', 20).lte('saving_pct', 50)
+    .order('saving_pct', { ascending: false }).limit(limit)
+  return cardsForGroups(summaryKeys(data))
+}
+
+/** Biggest current discounts at any store. */
+export async function getBestDeals(limit = 6): Promise<ProductCard[]> {
+  const { data } = await supabase.from('group_summary').select('group_id')
+    .gte('max_discount_pct', 10).lte('max_discount_pct', 60).gte('min_price', 20)
+    .order('max_discount_pct', { ascending: false }).limit(limit)
+  return cardsForGroups(summaryKeys(data))
+}
+
+/** Products in a category: comparable items first, then by biggest saving. */
 export async function getCategoryProducts(slug: string, limit = 60): Promise<ProductCard[]> {
-  const vmap = await vendorMap()
+  const cat = CATEGORIES.find(c => c.slug === slug)
+  if (!cat) return searchProducts(slug, limit)
 
-  // 1. Find matching category IDs
-  const { data: cats } = await supabase
-    .from('categories')
-    .select('id')
-    .ilike('name', `%${slug}%`)
+  const filter = cat.match.map(m => `category.ilike.%${m}%`).join(',')
+  const { data } = await supabase.from('group_summary').select('group_id')
+    .or(filter)
+    .order('n_stores', { ascending: false })
+    .order('saving', { ascending: false })
+    .limit(limit)
+  return cardsForGroups(summaryKeys(data))
+}
 
-  let subcatIds: string[] = []
+/** One product with every store that carries it, plus 90 days of price history. */
+export async function getProductDetail(id: string): Promise<{
+  card: ProductCard | null
+  history: PricePoint[]
+}> {
+  const { data: product } = await supabase
+    .from('products').select('id,group_id').eq('id', id).maybeSingle()
+  if (!product) return { card: null, history: [] }
 
-  if (cats?.length) {
-    const catIds = cats.map(c => c.id)
-    const { data: subcats } = await supabase
-      .from('subcategories')
-      .select('id')
-      .in('category_id', catIds)
-    subcatIds = subcats?.map(s => s.id) ?? []
+  const key = groupKey(product)
+  const [[card], vmap, members] = await Promise.all([
+    cardsForGroups([key]),
+    vendorMap(),
+    product.group_id
+      ? supabase.from('products').select('id').eq('group_id', product.group_id).then(r => r.data ?? [])
+      : Promise.resolve([{ id: product.id }]),
+  ])
+  if (!card) return { card: null, history: [] }
+
+  const cutoff = new Date(Date.now() - 90 * 86_400_000).toISOString()
+  const shown = new Set(card.stores.map(s => s.product_id))
+  const { data: history } = await supabase
+    .from('price_history')
+    .select('vendor_id,price,scraped_at')
+    .in('product_id', members.map(m => m.id).filter(m => shown.has(m)))
+    .gte('scraped_at', cutoff)
+    .order('scraped_at', { ascending: true })
+
+  return {
+    card,
+    history: (history ?? []).map(h => ({
+      price:       Number(h.price),
+      scraped_at:  h.scraped_at,
+      vendor_name: vmap[h.vendor_id] ?? 'Unknown',
+    })),
   }
-
-  // 2. If no category match, fall back to title keyword search
-  if (!subcatIds.length) {
-    return searchProducts(slug).then(cards => cards.slice(0, limit))
-  }
-
-  const { data: products } = await supabase
-    .from('products')
-    .select('id,sku,title,image_url,vendor_id')
-    .in('subcategory_id', subcatIds)
-    .limit(limit * 3)
-
-  if (!products?.length) {
-    return searchProducts(slug).then(cards => cards.slice(0, limit))
-  }
-
-  const ids = products.map(p => p.id)
-
-  const { data: prices } = await supabase
-    .from('latest_prices')
-    .select('product_id,price,original_price,discount_pct,scraped_at')
-    .in('product_id', ids)
-
-  const priceMap: Record<string, PriceRow> = {}
-  for (const p of prices ?? []) priceMap[p.product_id] = p
-
-  const cards = await buildCards(products, priceMap, vmap)
-  return cards.slice(0, limit)
 }

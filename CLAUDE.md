@@ -1,8 +1,7 @@
 # AngryShopper — CLAUDE.md
 
-Grocery price comparison platform for Cairo, Egypt. Scrapes multiple stores on Talabat and lets users compare prices across stores and track changes over time.
-
-**Rebuild status**: Phase 1 only — scraper + database. No frontend until scraper runs end-to-end and `price_history` has real data.
+Grocery price comparison for Cairo, Egypt. Scrapes supermarket websites daily, matches the
+same product across stores (by barcode), and shows where it's cheapest plus price history.
 
 ---
 
@@ -10,165 +9,62 @@ Grocery price comparison platform for Cairo, Egypt. Scrapes multiple stores on T
 
 | Layer | Choice |
 |---|---|
-| Scraper | Python 3.11+, `httpx` (async), `supabase-py` |
-| Database | Supabase (PostgreSQL) |
-| Frontend | Next.js 14 App Router — **not started yet** |
-| Hosting | Scraper on cron, frontend on Vercel |
+| Scrapers | Python 3.12, `httpx` (async), `supabase-py` |
+| Database | Supabase free tier (PostgreSQL), project ref `ccqcgcdcsnyzklfyoxec` |
+| Schedule | GitHub Actions, daily 03:00 UTC (`.github/workflows/scrape.yml`) |
+| Frontend | Next.js 16 App Router in `web/` (see `web/AGENTS.md`) |
 
 ---
 
-## Talabat API
+## Stores
 
-All requests require `User-Agent: Mozilla/5.0`. No auth token needed. Rate limit: **1.5 s between requests**.
+| Vendor | Source | Barcodes |
+|---|---|---|
+| Gourmet | Magento GraphQL `gourmetegypt.com/graphql` | SKU is EAN |
+| Hyper One | Magento GraphQL `mcprod.hyperone.com.eg/graphql` | SKU is EAN |
+| Seoudi | Magento GraphQL `mcprod.seoudisupermarket.com/graphql` | SKU is EAN |
+| Spinneys | Magento GraphQL `mcprod.spinneys-egypt.com/graphql` | `alternative_skus` attribute |
+| Metro | HTML pages on `metro-markets.com` | none — title matching |
 
-### List endpoint — all items in a subcategory
-```
-GET https://www.talabat.com/_next/data/manifests/grocery-items.json
-  ?aid=8208
-  &countrySlug=egypt
-  &vertical=grocery
-  &branchId={branchId}
-  &branchSlug={branchSlug}
-  &categorySlug={categorySlug}
-  &subCategorySlug={subCategorySlug}
-  &page={page}       ← 1-indexed
-```
-- Items: `response["pageProps"]["initialState"]["itemsData"]["items"]`
-- Page count: `response["pageProps"]["initialState"]["itemsData"]["pageCount"]`
-- Each page returns 24 items. Loop pages 1 → pageCount.
-
-### Detail endpoint — single item (needed for image)
-```
-GET https://www.talabat.com/_next/data/manifests/grocery-item.json
-  ?aid=8208
-  &countrySlug=egypt
-  &vertical=grocery
-  &branchId={branchId}
-  &branchSlug={branchSlug}
-  &itemSlug={item["slug"]}
-  &itemSku={item["sku"]}
-```
-- Image: `response["pageProps"]["initialState"]["item"]["image"]`
-
-### Item fields (from list endpoint)
-```
-id, dhVendorId, title, slug, description,
-price, originalPrice, discount, discountPercentage,
-images[], stockAmount, categoryId, sku, attributes[]
-```
+- Magento: list everything with `products(search: "")`, 500 per page. Search caps at 10,000
+  results; above that (Seoudi) the scraper walks top-level categories instead.
+- Talabat (old source) is dropped: its `_next/data` grocery endpoints now redirect to the homepage.
+- Carrefour (Akamai), Breadfast/Rabbit (app-only) are not scrapable without much more work.
 
 ---
 
-## Scraper logic
+## Pipeline
 
 ```
-for each vendor:
-  for each branch of that vendor:
-    for each category (where scrape = true):
-      for each subcategory of that category:
-        for each page (1 → pageCount):
-          GET grocery-items.json → items[]
-          for each item:
-            if item not in DB (match by sku + vendor_id):
-              GET grocery-item.json → fetch image
-              INSERT into products
-            INSERT into price_history  ← always, every run
+scraper/magento.py        → Gourmet, Hyper One, Seoudi, Spinneys (concurrently)
+scraper/metro.py          → Metro
+scraper/link_products.py  → product_links (barcode, then title) + products.group_id
 ```
+Shared DB code: `scraper/store_db.py`.
 
-**Never update prices in place. Always insert a new `price_history` row.**
-
----
-
-## Database schema
-
-```sql
-vendors        (id uuid PK, name text, slug text)
-branches       (id uuid PK, vendor_id → vendors, name text,
-                talabat_branch_id text, branch_slug text)
-categories     (id uuid PK, name text, slug text, scrape bool default true)
-subcategories  (id uuid PK, category_id → categories, name text, slug text)
-products       (id uuid PK, sku text, title text, slug text, description text,
-                image_url text, vendor_id → vendors, branch_id → branches,
-                subcategory_id → subcategories, created_at timestamptz)
-price_history  (id uuid PK, product_id → products, vendor_id → vendors,
-                price numeric, original_price numeric, discount numeric,
-                discount_pct numeric, scraped_at timestamptz default now())
-```
-
-**Key indexes:**
-- `products(sku, vendor_id)` — fast new-product lookup
-- `price_history(product_id, scraped_at desc)` — trend queries
+**Price storage rule:** `products` holds the current price (updated in place every run).
+A `price_history` row is written only when a product is new or its price changed.
+This keeps the DB well under the 0.5 GB free limit — the old "insert every run" design hit 2 GB.
 
 ---
 
-## Vendors & branches
+## Database
 
-| Vendor | Branch | Branch ID | Branch Slug |
-|---|---|---|---|
-| Talabat Mart | Talabat Mart Dokki | 613174 | DOKKI-EL-GALAA-SQUARE |
-| Spinneys | Spinneys Dokki | 726848 | spinneys-dokki |
-| Metro | Metro Thawra | 750040 | metro-market-thawra-m035 |
-| Gourmet | Gourmet Dokki | 670926 | gourmet-food-stores-dokki |
-| Kheir Zaman | Kheir Zaman Mesaha | 747007 | kheir-zaman-mesaha--dokki |
+Migrations in `supabase/migrations/` (run in the Supabase SQL editor). `supabase/legacy_v1/`
+holds the old Talabat-era schema for reference only.
 
----
-
-## Categories (52 total, all scrape=true by default)
-
-Each vendor uses a subset of categories. Categories are vendor-agnostic in the DB — the subcategory→category link is what matters for routing API calls.
-
-Notable: some category names differ by vendor (e.g. "Fruit & Veg" vs "Fruits & Vegetables") but these are the same logical category. The CSV data is the source of truth.
+- `vendors`, `products` (unique `vendor_id, sku`; `barcode`, `group_id`, current price, `last_seen_at`)
+- `price_history` (change-only), `product_links`, `scrape_runs`
+- Views: `latest_prices` (products seen in last 3 days), `previous_prices`, `group_summary`
+- RPC: `set_product_groups(groups jsonb, reset bool)` — used by the linker
+- RLS is on for every table; only the service-role key (scrapers + server-side frontend) reads/writes.
 
 ---
 
-## Subcategories (287 total)
+## Conventions
 
-Subcategories link to categories. Some subcategory slugs appear under multiple categories (e.g. `cheese-labneh` appears under both `cold-cuts-deli` and `deli`). The seed script deduplicates by (slug, category_id).
-
----
-
-## Environment variables
-
-```
-SUPABASE_URL=...
-SUPABASE_KEY=...   # service role key (bypasses RLS)
-```
-
----
-
-## Project layout
-
-```
-Angry Shopper/
-├── CLAUDE.md                  ← this file
-├── README.md
-├── .env                       ← not committed
-├── supabase/
-│   └── migrations/
-│       └── 001_initial.sql
-├── scripts/
-│   └── seed.py                ← loads CSVs into Supabase
-└── scraper/
-    └── main.py                ← async scraper
-```
-
----
-
-## Coding conventions
-
-- Python type hints throughout
-- `httpx.AsyncClient` for all HTTP (not `requests`)
-- `supabase-py` for all DB operations
-- Log format: `[VENDOR → BRANCH → CATEGORY → SUBCATEGORY] page N/M — X items`
-- Errors: log and continue — never crash the whole run
-- 1.5 s delay between every HTTP request (`asyncio.sleep(1.5)`)
-- Never update price in place — always insert `price_history`
-- All secrets via environment variables, loaded with `python-dotenv`
-
----
-
-## Phase 2 (not started)
-
-Next.js 14 App Router frontend on Vercel. Do not build until:
-1. Scraper runs end-to-end without errors
-2. `price_history` table has real data from at least one full run
+- Python type hints; `httpx.AsyncClient` for HTTP; 1.5 s between requests per host
+- Log format: `[VENDOR → CATEGORY] page N/M — X items`
+- Errors: log and continue — one store failing never stops the others
+- Secrets via env vars (`SUPABASE_URL`, `SUPABASE_KEY`; web uses `NEXT_PUBLIC_SUPABASE_URL`,
+  `SUPABASE_SERVICE_KEY`), loaded with `python-dotenv` locally and repo secrets in Actions

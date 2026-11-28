@@ -1,20 +1,16 @@
 """
-Cross-vendor product linker.
+Links products that are the same real-world item at different stores.
 
-Compares products across DIFFERENT vendors and links the ones that represent
-the same real-world product (e.g. "Juhayna Milk 1L" at Talabat Mart and at Metro).
+  1. Barcode: products sharing a GTIN across vendors (one product per vendor).
+  2. Title:   products without a cross-store barcode match (e.g. all of Metro) are
+              matched to the most similar product at another vendor — same first word,
+              same pack size and numbers, and token Jaccard >= TITLE_THRESHOLD.
 
-Matching tiers:
-  1. Exact normalised title match          → confidence 1.0
-  2. Token Jaccard similarity ≥ threshold  → confidence = similarity
-     (brand guard: first token must match to avoid cross-brand false positives)
-  3. Below threshold — skipped
+Rebuilds the whole product_links table each run, then sets products.group_id so
+every product in a linked cluster shares one id.
 
 Usage:
-    python scraper/link_products.py [--dry-run] [--clear]
-
-    --clear   Deletes ALL existing product_links before running (recommended on first run)
-    --dry-run  Prints matches without writing to DB
+    python scraper/link_products.py [--dry-run]
 """
 
 import argparse
@@ -22,10 +18,11 @@ import logging
 import os
 import re
 import sys
-from itertools import combinations
+from collections import defaultdict
+from typing import Any
 
 from dotenv import load_dotenv
-from supabase import create_client, Client
+from supabase import Client, create_client
 
 load_dotenv()
 
@@ -35,245 +32,164 @@ logging.basicConfig(
     datefmt="%H:%M:%S",
 )
 log = logging.getLogger("linker")
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
-SUPABASE_URL = os.environ["SUPABASE_URL"]
-SUPABASE_KEY = os.environ["SUPABASE_KEY"]
+TITLE_THRESHOLD = 0.8
+DB_BATCH = 500
+GROUP_BATCH = 5000
 
-# Only link above this Jaccard similarity (AND first token must match)
-AUTO_LINK_THRESHOLD = 0.60
-BATCH_SIZE          = 200
+UNIT_FACTORS = {"ml": ("ml", 1), "l": ("ml", 1000), "ltr": ("ml", 1000), "liter": ("ml", 1000),
+                "litre": ("ml", 1000), "g": ("g", 1), "gm": ("g", 1), "gr": ("g", 1), "kg": ("g", 1000)}
+SIZE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(ml|ltr|liter|litre|l|kg|gm|gr|g)\b")
+STOPWORDS = {"the", "and", "with", "of", "pack", "pcs", "pc", "piece", "pieces"}
 
 
-# ── Text normalisation ────────────────────────────────────────────────────────
+# ── text ──────────────────────────────────────────────────────────────────────
 
-def normalise(text: str) -> str:
-    """Lowercase; normalise units; strip punctuation; collapse whitespace."""
-    t = text.lower()
-    t = re.sub(r"\b(\d+)\s*ml\b",   r"\1ml",  t)
-    t = re.sub(r"\b(\d+)\s*gm?\b",  r"\1g",   t)
-    t = re.sub(r"\b(\d+)\s*kg\b",   r"\1kg",  t)
-    t = re.sub(r"\b(\d+)\s*ltr?\b", r"\1l",   t)
-    t = re.sub(r"\b(\d+)\s*l\b",    r"\1l",   t)
+def sizes(title: str) -> frozenset[str]:
+    out = set()
+    for num, unit in SIZE_RE.findall(title.lower()):
+        base, factor = UNIT_FACTORS[unit]
+        out.add(f"{float(num) * factor:g}{base}")
+    return frozenset(out)
+
+
+def numbers(title: str) -> frozenset[str]:
+    """Numbers outside pack sizes (counts, ply, sizes): must match exactly."""
+    return frozenset(f"{float(n):g}" for n in re.findall(r"\d+(?:\.\d+)?", SIZE_RE.sub(" ", title.lower())))
+
+
+def tokens(title: str) -> list[str]:
+    t = SIZE_RE.sub(" ", title.lower())
     t = re.sub(r"[^\w\s]", " ", t)
-    t = re.sub(r"\s+", " ", t).strip()
-    return t
+    return [w for w in t.split() if w not in STOPWORDS and not w.isdigit()]
 
 
-def token_set(text: str) -> frozenset[str]:
-    return frozenset(normalise(text).split())
+def jaccard(a: frozenset[str], b: frozenset[str]) -> float:
+    return len(a & b) / len(a | b) if a and b else 0.0
 
 
-def jaccard(a: frozenset, b: frozenset) -> float:
-    if not a or not b:
-        return 0.0
-    return len(a & b) / len(a | b)
+# ── db ────────────────────────────────────────────────────────────────────────
 
-
-# ── DB helpers ────────────────────────────────────────────────────────────────
-
-def load_vendors(db: Client) -> list[dict]:
-    return db.table("vendors").select("id,name").execute().data
-
-
-def load_products_for_vendor(db: Client, vendor_id: str) -> list[dict]:
-    """Return all products for a vendor, paginated."""
-    results: list[dict] = []
-    offset = 0
+def load_products(db: Client) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    start = 0
     while True:
-        rows = (
-            db.table("products")
-            .select("id,sku,title,vendor_id")
-            .eq("vendor_id", vendor_id)
-            .offset(offset)
-            .limit(1000)
-            .execute()
-            .data
+        batch = (
+            db.table("products").select("id,vendor_id,barcode,title,in_stock")
+            .order("id").range(start, start + 999).execute().data
         )
-        results.extend(rows)
-        if len(rows) < 1000:
-            break
-        offset += 1000
-    return results
+        rows.extend(batch)
+        if len(batch) < 1000:
+            return rows
+        start += 1000
 
 
-def flush_links(db: Client, batch: list[dict], dry_run: bool) -> None:
-    if not batch:
-        return
-    if dry_run:
-        for row in batch[:3]:
-            log.info("  [dry-run] would insert: %s", row)
-        if len(batch) > 3:
-            log.info("  [dry-run] … and %d more", len(batch) - 3)
-        return
-    db.table("product_links").upsert(
-        batch,
-        on_conflict="product_a_id,product_b_id",
-    ).execute()
+def link(a: dict[str, Any], b: dict[str, Any], method: str, confidence: float) -> dict[str, Any]:
+    lo, hi = sorted([a["id"], b["id"]])
+    return {"product_a_id": lo, "product_b_id": hi, "method": method, "confidence": round(confidence, 3)}
 
 
-# ── Linker ────────────────────────────────────────────────────────────────────
+# ── matching ──────────────────────────────────────────────────────────────────
 
-def match_vendors(
-    products_a: list[dict],
-    products_b: list[dict],
-    name_a: str,
-    name_b: str,
-) -> list[dict]:
-    """
-    Find matching products between two vendors.
-    Returns list of link rows ready to insert.
-    """
-    # Build lookup structures for set B
-    b_by_norm: dict[str, dict] = {}
-    b_tokens:  list[tuple[frozenset, dict]] = []
-    for p in products_b:
-        norm = normalise(p["title"])
-        b_by_norm[norm] = p
-        b_tokens.append((token_set(p["title"]), p))
+def barcode_links(products: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Star-link one product per vendor within each barcode. Returns links and product → group size."""
+    groups: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
+    for p in sorted(products, key=lambda p: not p["in_stock"]):
+        if p["barcode"]:
+            groups[p["barcode"]].setdefault(p["vendor_id"], p)
 
-    batch:  list[dict] = []
-    stats = {"exact": 0, "fuzzy": 0, "skipped": 0}
-
-    for p_a in products_a:
-        norm_a   = normalise(p_a["title"])
-        toks_a   = token_set(p_a["title"])
-        brand_a  = norm_a.split()[0] if norm_a else ""
-        matched  = None
-        method   = ""
-        confidence = 0.0
-
-        # Tier 1: exact normalised name
-        if norm_a in b_by_norm:
-            matched    = b_by_norm[norm_a]
-            method     = "name_exact"
-            confidence = 1.0
-            stats["exact"] += 1
-
-        # Tier 2: Jaccard fuzzy with brand guard
-        if matched is None:
-            best_score = 0.0
-            best_p     = None
-            for t_toks, t_p in b_tokens:
-                t_norm  = normalise(t_p["title"])
-                t_brand = t_norm.split()[0] if t_norm else ""
-                if t_brand != brand_a:
-                    continue   # brand guard
-                score = jaccard(toks_a, t_toks)
-                if score > best_score:
-                    best_score = score
-                    best_p     = t_p
-            if best_score >= AUTO_LINK_THRESHOLD:
-                matched    = best_p
-                method     = "name_fuzzy"
-                confidence = round(best_score, 4)
-                stats["fuzzy"] += 1
-            else:
-                stats["skipped"] += 1
-                continue
-
-        # Canonical ordering: smaller UUID always goes in product_a_id
-        a_id, b_id = sorted([p_a["id"], matched["id"]])
-        batch.append({
-            "product_a_id": a_id,
-            "product_b_id": b_id,
-            "confidence":   confidence,
-            "match_method": method,
-        })
-
-    log.info(
-        "  %s × %s → exact=%d  fuzzy=%d  skipped=%d  links=%d",
-        name_a, name_b,
-        stats["exact"], stats["fuzzy"], stats["skipped"],
-        stats["exact"] + stats["fuzzy"],
-    )
-    return batch
+    links: list[dict[str, Any]] = []
+    group_size: dict[str, int] = {}
+    for per_vendor in groups.values():
+        members = list(per_vendor.values())
+        for m in members:
+            group_size[m["id"]] = len(members)
+        links.extend(link(members[0], m, "barcode", 1.0) for m in members[1:])
+    return links, group_size
 
 
-def run(dry_run: bool = False, clear: bool = False) -> None:
-    db = create_client(SUPABASE_URL, SUPABASE_KEY)
+def title_links(products: list[dict[str, Any]], group_size: dict[str, int]) -> list[dict[str, Any]]:
+    """Match each product with no cross-store barcode match to its best title match elsewhere."""
+    Key = tuple[frozenset[str], frozenset[str]]
+    index: dict[str, list[tuple[dict[str, Any], frozenset[str], Key]]] = defaultdict(list)
+    for p in products:
+        toks = tokens(p["title"])
+        if toks:
+            index[toks[0]].append((p, frozenset(toks), (sizes(p["title"]), numbers(p["title"]))))
 
-    if clear and not dry_run:
-        log.info("Clearing all existing product_links…")
-        # Delete all rows (use a condition that's always true)
-        db.table("product_links").delete().gt("confidence", -1).execute()
-        log.info("Cleared.")
-
-    # Load all vendors and their products
-    vendors = load_vendors(db)
-    log.info("Vendors: %s", [v["name"] for v in vendors])
-
-    vendor_products: dict[str, list[dict]] = {}
-    for v in vendors:
-        log.info("Loading products for %s…", v["name"])
-        products = load_products_for_vendor(db, v["id"])
-
-        # For Metro: only use 'metro-XXXX' SKUs as the canonical set.
-        # The metro-via-Talabat duplicates have non-metro SKUs; comparing
-        # against those would create duplicate same-store comparisons.
-        if "metro" in v["name"].lower():
-            direct = [p for p in products if p["sku"].startswith("metro-")]
-            log.info(
-                "  %d total Metro products → using %d metro-direct (sku=metro-*)",
-                len(products), len(direct),
-            )
-            vendor_products[v["id"]] = {"name": v["name"], "products": direct}
-        else:
-            log.info("  %d products", len(products))
-            vendor_products[v["id"]] = {"name": v["name"], "products": products}
-
-    # Compare every pair of DIFFERENT vendors
-    total_new = 0
-    vendor_ids = [v["id"] for v in vendors]
-
-    for v_a_id, v_b_id in combinations(vendor_ids, 2):
-        v_a = vendor_products[v_a_id]
-        v_b = vendor_products[v_b_id]
-        if not v_a["products"] or not v_b["products"]:
+    links: list[dict[str, Any]] = []
+    for p in products:
+        if group_size.get(p["id"], 1) > 1:
             continue
+        toks = tokens(p["title"])
+        p_key = (sizes(p["title"]), numbers(p["title"]))
+        # Without a pack size (e.g. loose produce) stores may price per kg vs per piece.
+        if not toks or not p_key[0]:
+            continue
+        p_toks = frozenset(toks)
+        best, best_key = None, (0.0, 0)
+        for cand, c_toks, c_key in index[toks[0]]:
+            if cand["vendor_id"] == p["vendor_id"] or c_key != p_key:
+                continue
+            score = jaccard(p_toks, c_toks)
+            key = (score, group_size.get(cand["id"], 1))
+            if score >= TITLE_THRESHOLD and key > best_key:
+                best, best_key = cand, key
+        if best:
+            links.append(link(p, best, "title", best_key[0]))
+    return links
 
-        log.info(
-            "Matching %s (%d) × %s (%d)…",
-            v_a["name"], len(v_a["products"]),
-            v_b["name"], len(v_b["products"]),
-        )
 
-        batch = match_vendors(
-            v_a["products"], v_b["products"],
-            v_a["name"],     v_b["name"],
-        )
+def groups_from_links(links: list[dict[str, Any]]) -> dict[str, str]:
+    """Union-find over links → {product_id: group_id}, group_id = smallest member id."""
+    parent: dict[str, str] = {}
 
-        # Deduplicate within batch (same product might fuzzy-match multiple times)
-        seen_pairs: set[tuple[str, str]] = set()
-        unique_batch = []
-        for row in batch:
-            pair = (row["product_a_id"], row["product_b_id"])
-            if pair not in seen_pairs:
-                seen_pairs.add(pair)
-                unique_batch.append(row)
+    def find(x: str) -> str:
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
 
-        # Flush in chunks
-        for i in range(0, len(unique_batch), BATCH_SIZE):
-            flush_links(db, unique_batch[i:i + BATCH_SIZE], dry_run)
+    for l in links:
+        a, b = find(l["product_a_id"]), find(l["product_b_id"])
+        if a != b:
+            parent[max(a, b)] = min(a, b)
+    return {pid: find(pid) for pid in parent}
 
-        total_new += len(unique_batch)
-        log.info("  Subtotal links so far: %d", total_new)
 
-    log.info(
-        "Done — %d total new links%s",
-        total_new,
-        " (dry run — nothing written)" if dry_run else "",
-    )
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+
+    db = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
+    products = load_products(db)
+    log.info("Loaded %d products", len(products))
+
+    by_barcode, group_size = barcode_links(products)
+    by_title = title_links(products, group_size)
+    links = list({(l["product_a_id"], l["product_b_id"]): l for l in by_barcode + by_title}.values())
+    log.info("Links: %d barcode, %d title, %d unique", len(by_barcode), len(by_title), len(links))
+
+    if args.dry_run:
+        names = {p["id"]: p["title"] for p in products}
+        for l in [l for l in links if l["method"] == "title"][:25]:
+            log.info("  %.2f  %s  ⟷  %s", l["confidence"], names[l["product_a_id"]], names[l["product_b_id"]])
+        return 0
+
+    db.table("product_links").delete().neq("method", "").execute()
+    for start in range(0, len(links), DB_BATCH):
+        db.table("product_links").insert(links[start:start + DB_BATCH]).execute()
+    log.info("Wrote %d links", len(links))
+
+    groups = [{"id": pid, "g": gid} for pid, gid in groups_from_links(links).items()]
+    for start in range(0, max(len(groups), 1), GROUP_BATCH):
+        db.rpc("set_product_groups", {"groups": groups[start:start + GROUP_BATCH], "reset": start == 0}).execute()
+    log.info("Assigned %d products to %d groups", len(groups), len({g["g"] for g in groups}))
+    return 0
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--dry-run", action="store_true",
-        help="Print matches without writing to DB",
-    )
-    parser.add_argument(
-        "--clear", action="store_true",
-        help="Delete all existing links before running",
-    )
-    args = parser.parse_args()
-    run(dry_run=args.dry_run, clear=args.clear)
+    sys.exit(main())

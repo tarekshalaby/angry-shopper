@@ -32,7 +32,7 @@ async function Results({ query }: { query: string }) {
                 Compare prices — {multiStore.length} product{multiStore.length !== 1 ? 's' : ''}
               </h2>
               <p className="text-xs text-gray-400 mt-0.5">
-                Available at both Talabat Mart &amp; Metro · tap to see full history
+                Sold at more than one store · tap for price history
               </p>
             </div>
           </div>

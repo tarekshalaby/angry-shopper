@@ -3,9 +3,10 @@ import Link from 'next/link'
 import { SearchBar } from '@/components/SearchBar'
 import { ProductCard } from '@/components/ProductCard'
 import { getBestDeals, getBestComparisons } from '@/lib/queries'
-import { CATEGORIES } from '@/lib/constants'
+import { CATEGORIES, VENDORS, VENDOR_COLOR } from '@/lib/constants'
 
-export const revalidate = 1800
+// No ISR cache on Cloudflare Workers, so render per request instead of prerendering stale data.
+export const dynamic = 'force-dynamic'
 
 export default async function HomePage() {
   const [comparisons, deals] = await Promise.all([
@@ -22,15 +23,12 @@ export default async function HomePage() {
         </h1>
         <p className="text-gray-400 text-sm">
           Comparing{' '}
-          <span className="font-semibold text-[#F26722]">Talabat Mart</span>
-          {', '}
-          <span className="font-semibold text-[#1e3a8a]">Metro</span>
-          {', '}
-          <span className="font-semibold text-[#E8002D]">Spinneys</span>
-          {', '}
-          <span className="font-semibold text-[#1d7a4e]">Gourmet</span>
-          {' & '}
-          <span className="font-semibold text-[#5BBD2A]">Kheir Zaman</span>
+          {VENDORS.map((v, i) => (
+            <span key={v}>
+              <span className="font-semibold" style={{ color: VENDOR_COLOR[v] }}>{v}</span>
+              {i < VENDORS.length - 2 ? ', ' : i === VENDORS.length - 2 ? ' & ' : ''}
+            </span>
+          ))}
         </p>
         <div className="max-w-xl mx-auto">
           <Suspense>
@@ -63,7 +61,7 @@ export default async function HomePage() {
         <h2 className="text-xs font-bold uppercase tracking-widest text-gray-400 mb-4">
           Browse by category
         </h2>
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+        <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-6 gap-3">
           {CATEGORIES.map(cat => (
             <Link
               key={cat.slug}

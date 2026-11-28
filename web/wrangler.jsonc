@@ -1,0 +1,21 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"main": ".open-next/worker.js",
+	"name": "angry-shopper",
+	"compatibility_date": "2026-11-01",
+	"compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+	"assets": {
+		"directory": ".open-next/assets",
+		"binding": "ASSETS"
+	},
+	"services": [
+		{
+			"binding": "WORKER_SELF_REFERENCE",
+			"service": "angry-shopper"
+		}
+	],
+	"vars": {
+		"NEXT_PUBLIC_SUPABASE_URL": "https://ccqcgcdcsnyzklfyoxec.supabase.co"
+	}
+	// SUPABASE_SERVICE_KEY is a secret: `npx wrangler secret put SUPABASE_SERVICE_KEY`
+}

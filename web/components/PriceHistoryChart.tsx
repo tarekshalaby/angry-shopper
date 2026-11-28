@@ -16,17 +16,27 @@ export function PriceHistoryChart({ history }: { history: PricePoint[] }) {
     )
   }
 
-  // Pivot into chart format: [{ date, 'Talabat Mart': 42, 'Metro': 38, ... }]
+  // History only records changes, so carry each store's last price forward to today.
   const vendors = [...new Set(history.map(h => h.vendor_name))]
-  const byDate: Record<string, Record<string, number>> = {}
+  const changes: Record<string, Record<string, number>> = {}
   for (const h of history) {
     const d = h.scraped_at.slice(0, 10)
-    byDate[d] = byDate[d] ?? {}
-    byDate[d][h.vendor_name] = h.price
+    changes[d] = { ...changes[d], [h.vendor_name]: h.price }
   }
-  const chartData = Object.entries(byDate)
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([date, prices]) => ({ date, ...prices }))
+  const today = new Date().toISOString().slice(0, 10)
+  const dates = [...new Set([...Object.keys(changes), today])].sort()
+  if (dates.length < 2) {
+    return (
+      <div className="h-24 flex items-center justify-center text-gray-400 text-sm text-center px-4">
+        Tracking started today. Price changes will show up here.
+      </div>
+    )
+  }
+  const last: Record<string, number> = {}
+  const chartData = dates.map(date => {
+    Object.assign(last, changes[date])
+    return { date, ...last }
+  })
 
   return (
     <ResponsiveContainer width="100%" height={220}>
@@ -53,7 +63,7 @@ export function PriceHistoryChart({ history }: { history: PricePoint[] }) {
         {vendors.map(v => (
           <Line
             key={v}
-            type="monotone"
+            type="stepAfter"
             dataKey={v}
             stroke={VENDOR_COLOR[v] ?? '#6b7280'}
             strokeWidth={2}

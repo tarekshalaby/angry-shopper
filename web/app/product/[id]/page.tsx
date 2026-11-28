@@ -2,18 +2,32 @@ import { notFound } from 'next/navigation'
 import { getProductDetail } from '@/lib/queries'
 import { PriceHistoryChart } from '@/components/PriceHistoryChart'
 import { SafeImage } from '@/components/SafeImage'
-import { formatPrice, priceChange, relativeDate } from '@/lib/utils'
+import { formatPrice, priceChange } from '@/lib/utils'
 import { VENDOR_COLOR, VENDOR_BG } from '@/lib/constants'
 
 export const revalidate = 900
 
+function StoreLink({ url }: { url: string | null }) {
+  if (!url) return null
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="shrink-0 text-xs font-medium text-gray-500 hover:text-gray-900 underline underline-offset-2"
+    >
+      View ↗
+    </a>
+  )
+}
+
 export default async function ProductPage({
   params,
 }: {
-  params: Promise<{ sku: string }>
+  params: Promise<{ id: string }>
 }) {
-  const { sku } = await params
-  const { card, history } = await getProductDetail(decodeURIComponent(sku))
+  const { id } = await params
+  const { card, history } = await getProductDetail(id)
 
   if (!card) notFound()
 
@@ -138,7 +152,7 @@ export default async function ProductPage({
 
                   {/* Price change */}
                   <div className="text-right shrink-0">
-                    {storeChange ? (
+                    {storeChange && (
                       <span
                         className={`text-xs font-semibold ${
                           storeChange.direction === 'up' ? 'text-red-500' : 'text-emerald-600'
@@ -150,10 +164,10 @@ export default async function ProductPage({
                           {storeChange.date}
                         </span>
                       </span>
-                    ) : s.prev_price !== null ? null : (
-                      <span className="text-[11px] text-gray-300">No history</span>
                     )}
                   </div>
+
+                  <StoreLink url={s.url} />
                 </div>
               )
             })}
@@ -197,6 +211,7 @@ export default async function ProductPage({
                     {storeChange.direction === 'up' ? '↑' : '↓'} {storeChange.deltaEgp.toFixed(0)} EGP
                   </span>
                 )}
+                <StoreLink url={s.url} />
               </div>
             )
           })()}
@@ -206,7 +221,7 @@ export default async function ProductPage({
       {/* ── Price history ────────────────────────────────────────────────── */}
       <div className="bg-white rounded-2xl border border-gray-100 p-6">
         <h2 className="text-xs font-bold uppercase tracking-widest text-gray-400 mb-4">
-          Price history · last 30 days
+          Price history · last 90 days
         </h2>
         <PriceHistoryChart history={history} />
       </div>

@@ -85,7 +85,7 @@ export function ProductCard({ card }: { card: ProductCardType }) {
 
   return (
     <Link
-      href={`/product/${encodeURIComponent(card.sku)}`}
+      href={`/product/${card.id}`}
       className="group block bg-white rounded-2xl border border-gray-100 hover:border-gray-200 hover:shadow-md transition-all duration-150 overflow-hidden"
     >
       {/* ── Header: image + title + change badge ─────────────────────────── */}

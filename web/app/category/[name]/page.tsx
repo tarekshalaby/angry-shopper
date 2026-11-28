@@ -1,4 +1,3 @@
-import { notFound } from 'next/navigation'
 import { ProductCard } from '@/components/ProductCard'
 import { getCategoryProducts } from '@/lib/queries'
 import { CATEGORIES } from '@/lib/constants'
@@ -28,7 +27,9 @@ export default async function CategoryPage({
           {cat ? `${cat.emoji} ${cat.label}` : slug}
         </h1>
         <p className="text-sm text-gray-500 mt-1">
-          {cards.length} products found
+          {multiStore.length > 0
+            ? `${multiStore.length} sold at more than one store, ranked by biggest price gap`
+            : `${cards.length} products`}
         </p>
       </div>
 

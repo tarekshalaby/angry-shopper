@@ -7,6 +7,7 @@ import { PriceChart, type Series } from '@/components/PriceChart'
 import { ProductImage } from '@/components/ProductImage'
 import { ShareButtons } from '@/components/ShareButtons'
 import { StoreLogo, StoreTitle } from '@/components/StoreBadge'
+import { imageSrc } from '@/lib/images'
 import { ArrowDownIcon, ArrowUpIcon, ExternalIcon } from '@/components/icons'
 import { aisleLook } from '@/lib/aisles'
 import { getAisle, getCheaperAlternatives, getHistory, getItem, getShelfNeighbours, type HistoryPoint } from '@/lib/catalog'
@@ -34,7 +35,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     title: item.title,
     description: `${item.title}: ${where} Compare prices across Cairo supermarkets.`,
     alternates: { canonical: itemPath(item) },
-    openGraph: { images: item.image_url ? [item.image_url] : undefined },
+    openGraph: { images: item.image_url ? [imageSrc(item.image_url)] : undefined },
   }
 }
 

@@ -28,6 +28,7 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
 | Talabat Mart | `talabat.com/_next/data/manifests/grocery-items.json`, one branch (Dokki El Galaa, 613174 / aid 8208), one request per shelf page | GTIN in item `attributes` |
 | Carrefour | Same Talabat JSON as Talabat Mart, Carrefour Obour Hypermarket storefront (743106 / aid 8035); `talabat.py --store carrefour` | GTIN in item `attributes` |
 | Breadfast | JSON the app reads: `breadfast.com/warehouses-service/warehouses/subcategories[/{shelf}]`, one dark store (`WAREHOUSE_ID`), no login | none — title matching |
+| Oscar | JSON its (Flutter) app reads over plain HTTP: `92.205.179.211:777/api/service/new/…` (`LoadConfig` → categories, `CatalogSubs`, `GetProductsPaginationNew`), app key in the URL, no login; prices are chain-wide | photo file name is the barcode |
 
 - Magento: list everything with `products(search: "")`, 500 per page. Search caps at 10,000
   results; above that (Seoudi) the scraper walks top-level categories instead.
@@ -36,6 +37,9 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
 - carrefouregypt.com drops automated requests (Akamai) from home and from Actions, so Carrefour
   comes from its Talabat storefront instead. Rabbit (app-only) is not covered. Breadfast's endpoints were found by
   capturing the app's traffic; don't call its origin `api.breadfast.com` directly.
+- oscarstores.com's certificate expired (Sep 2026); don't scrape it with certificate checks off. Its app
+  ignores the iPhone proxy (Flutter), so it was captured with mitmproxy's WireGuard mode. Oscar photos are
+  plain HTTP, so the site shows them through `/api/oscar-img/[file]` (`web/lib/images.ts`).
 
 ---
 
@@ -46,6 +50,7 @@ scraper/magento.py        → Gourmet, Hyper One, Seoudi, Spinneys (concurrently
 scraper/metro.py          → Metro
 scraper/talabat.py        → Talabat Mart (one branch), then Carrefour (`--store carrefour`)
 scraper/breadfast.py      → Breadfast (one dark store)
+scraper/oscar.py          → Oscar (chain-wide prices)
 scraper/build_catalog.py  → classify, link stores, deals, stats → `catalog` + `site_stats`
 ```
 - `store_db.py`: shared upsert / change-only price history.

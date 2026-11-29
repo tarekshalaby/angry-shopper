@@ -1,11 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-
-/** Talabat's image CDN serves 1400px originals; ask it for a card-sized copy instead. */
-function sized(src: string): string {
-  return src.startsWith('https://talabat.dhmedia.io/') && !src.includes('?') ? `${src}?width=400` : src
-}
+import { imageSrc } from '@/lib/images'
 
 export function ProductImage({ src, alt, fallback = '🛒', className = '', eager = false }: {
   src: string | null
@@ -29,7 +25,7 @@ export function ProductImage({ src, alt, fallback = '🛒', className = '', eage
       {/* Store CDNs serve sized images (Talabat's on request); a plain img avoids proxying 35k remote images. */}
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
-        src={sized(src)}
+        src={imageSrc(src)}
         alt={alt}
         loading={eager ? 'eager' : 'lazy'}
         fetchPriority={eager ? 'high' : undefined}

@@ -86,7 +86,7 @@ export function StoreRankingCard({ stats }: { stats: Record<StoreSlug, StoreStat
 
 export function HowItWorks() {
   const steps = [
-    { emoji: '⏰', title: 'Twice a day', body: 'We read the prices of 55,000+ listings from eight Cairo grocery stores.' },
+    { emoji: '⏰', title: 'Twice a day', body: 'We read the prices of 55,000+ listings from nine Cairo grocery stores.' },
     { emoji: '🔗', title: 'Matched by barcode', body: 'The same product at different stores is lined up, so you compare like with like.' },
     { emoji: '💸', title: 'You save', body: 'See where each item is cheapest, what just dropped, and which store wins your list.' },
   ]
@@ -104,12 +104,12 @@ export function HowItWorks() {
 }
 
 /**
- * Every store as an even grid of logo tiles: four per row on phones, one row from tablet width up.
+ * Every store as an even grid of logo tiles: full rows on phones (3 or 4 per row), one row from tablet width up.
  * Equal columns keep the rows balanced however long the names are; a long name wraps under its own logo.
  */
 export function StoreLogoRow({ active, className = '' }: { active?: StoreSlug; className?: string }) {
   return (
-    <div className={`grid grid-cols-4 gap-1.5 sm:gap-2 ${COLS[STORES.length] ?? 'sm:grid-cols-8'} ${className}`}>
+    <div className={`grid gap-1.5 sm:gap-2 ${COLS[STORES.length] ?? 'grid-cols-4 sm:grid-cols-8'} ${className}`}>
       {STORES.map(s => (
         <Link
           key={s.slug}
@@ -129,5 +129,9 @@ export function StoreLogoRow({ active, className = '' }: { active?: StoreSlug; c
   )
 }
 
-// Tailwind needs whole class names; one row of tiles from `sm` up, whatever the store count.
-const COLS: Record<number, string> = { 8: 'sm:grid-cols-8', 9: 'sm:grid-cols-9', 10: 'sm:grid-cols-10' }
+// Tailwind needs whole class names. Phones get rows with no lone tile left over; `sm` and up get one row.
+const COLS: Record<number, string> = {
+  8: 'grid-cols-4 sm:grid-cols-8',
+  9: 'grid-cols-3 sm:grid-cols-9',
+  10: 'grid-cols-5 sm:grid-cols-10',
+}

@@ -34,11 +34,13 @@ jobs:
           # Both read talabat.com, so they run one after the other to keep to one request per 1.5 s.
           (s=0; python scraper/talabat.py || s=1; python scraper/talabat.py --store carrefour || s=1; exit $s) & talabat=$!
           python scraper/breadfast.py & breadfast=$!
+          python scraper/oscar.py & oscar=$!
           status=0
           wait $magento || status=1
           wait $metro || status=1
           wait $talabat || status=1
           wait $breadfast || status=1
+          wait $oscar || status=1
           exit $status
 
       - name: Build catalog (classify, link stores, deals, stats)

@@ -1,4 +1,4 @@
-export type StoreSlug = 'gourmet' | 'hyperone' | 'seoudi' | 'spinneys' | 'metro' | 'talabat' | 'breadfast' | 'carrefour'
+export type StoreSlug = 'gourmet' | 'hyperone' | 'seoudi' | 'spinneys' | 'metro' | 'talabat' | 'breadfast' | 'carrefour' | 'oscar'
 
 export type Store = {
   slug: StoreSlug
@@ -68,6 +68,12 @@ const STORE_LIST: StoreInput[] = [
     site: 'talabat.com',
     via: { name: 'Talabat', mark: '/stores/talabat-wordmark.png' },
     blurb: 'Carrefour’s Obour Hypermarket as listed on Talabat. Carrefour’s own site doesn’t allow price checks, so its promotions there can differ.',
+  },
+  {
+    slug: 'oscar', name: 'Oscar', short: 'OS', color: '#323f62', tint: '#eef1f8',
+    logo: '/stores/oscar.png',
+    site: 'oscarstores.com',
+    blurb: 'Cairo supermarket chain with its own dairy, bakery and ready meals. Prices from its app, the same at every branch.',
   },
 ]
 

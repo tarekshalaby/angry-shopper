@@ -1,8 +1,9 @@
-name: Daily scrape
+name: Scrape prices
 
 on:
   schedule:
-    - cron: "0 3 * * *"   # 05:00 Cairo
+    - cron: "0 3 * * *"    # 05:00 Cairo (06:00 in summer time)
+    - cron: "0 15 * * *"   # 17:00 Cairo (18:00 in summer time)
   workflow_dispatch:
 
 concurrency:

@@ -19,7 +19,7 @@ const TYPES: { deal: Deal; label: string; title: string; blurb: string }[] = [
   },
   {
     deal: 'drop', label: 'Price drops', title: 'Just got cheaper',
-    blurb: 'Products whose price went down in the last 7 days, according to our daily checks.',
+    blurb: 'Products whose price went down in the last 7 days, according to our twice-daily checks.',
   },
 ]
 

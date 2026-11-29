@@ -1,6 +1,6 @@
 import { ImageResponse } from 'next/og'
 
-export const alt = 'The Angry Shopper: Cairo grocery prices, compared every morning'
+export const alt = 'The Angry Shopper: Cairo grocery prices, compared twice a day'
 export const size = { width: 1200, height: 630 }
 export const contentType = 'image/png'
 
@@ -30,7 +30,7 @@ export default function OpengraphImage() {
             Stop overpaying for groceries in Cairo.
           </span>
           <span style={{ fontSize: 30, color: '#3d3832', marginTop: 20 }}>
-            55,000 prices from six Cairo grocery stores, compared every morning.
+            55,000 prices from six Cairo grocery stores, compared twice a day.
           </span>
         </div>
         <div style={{ display: 'flex', gap: 14 }}>

@@ -242,7 +242,7 @@ export function ListView() {
         >
           <WhatsAppIcon size={18} /> Send this list on WhatsApp
         </a>
-        <p className="text-xs text-faint">Your list is saved on this device only. Prices refresh every morning.</p>
+        <p className="text-xs text-faint">Your list is saved on this device only. Prices refresh twice a day.</p>
       </aside>
     </div>
   )

@@ -1,6 +1,6 @@
 # AngryShopper — CLAUDE.md
 
-Grocery price comparison for Cairo, Egypt. Scrapes supermarket websites daily, matches the
+Grocery price comparison for Cairo, Egypt. Scrapes supermarket websites twice a day, matches the
 same product across stores (by barcode), and shows where it's cheapest plus price history.
 
 ---
@@ -11,7 +11,7 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
 |---|---|
 | Scrapers | Python 3.12, `httpx` (async), `supabase-py` |
 | Database | Supabase free tier (PostgreSQL), project ref `ccqcgcdcsnyzklfyoxec` |
-| Schedule | GitHub Actions, daily 03:00 UTC (`.github/workflows/scrape.yml`) |
+| Schedule | GitHub Actions, 03:00 and 15:00 UTC (`.github/workflows/scrape.yml`); repo is public, so minutes are free |
 | Frontend | Next.js 16 App Router in `web/`, deployed to Cloudflare Workers via OpenNext |
 
 ---
@@ -57,10 +57,13 @@ scraper/build_catalog.py  → classify, link stores, deals, stats → `catalog` 
 **Write only what changed** — the Supabase free tier (Nano) has a small disk-I/O budget, and
 rewriting all 57k products + 35k catalog rows a few times exhausted it (queries then time out
 for hours). So:
-- `products` rows are only written when new or changed; products a store stops listing get
+- `products` rows are only written when new or changed (scrapers compare the generated
+  `row_hash` column with `store_db.row_hash`, so they don't download whole rows; keep the
+  SQL and Python formulas in sync); products a store stops listing get
   `delisted_at` (skipped if a scrape saw < 90% of the listed products).
 - `price_history` gets a row only for new products or price changes.
 - `catalog` rows carry `content_hash`; only changed rows are upserted, vanished keys deleted.
+- build_catalog writes product aisle/size/group only for products where they changed.
 - All reads use keyset pagination (`fetch_all` in store_db.py); writes split in half and
   retry on statement timeouts. Avoid ad-hoc full rebuilds in a loop.
 

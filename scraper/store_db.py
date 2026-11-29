@@ -1,8 +1,10 @@
 """Shared persistence for all store scrapers: upsert current state, log price changes."""
 
+import hashlib
 import logging
 import time
 from datetime import datetime, timezone
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Callable
 
 import httpx
@@ -60,9 +62,6 @@ def with_retries(call: Callable[[], Any], attempts: int = 4) -> Any:
     raise AssertionError("unreachable")
 
 
-# Fields that, when they change, mean a product row has to be rewritten.
-COMPARE_FIELDS = ("title", "barcode", "brand", "category", "subcategory", "url", "image_url",
-                  "price", "original_price", "in_stock")
 # Only mark products delisted if the scrape saw most of what was listed before;
 # a partial scrape (site errors) must not wipe out a store's catalogue.
 MIN_SEEN_RATIO = 0.9
@@ -70,9 +69,28 @@ ID_CHUNK = 150
 
 
 def load_existing(db: Client, vendor_id: str) -> dict[str, dict[str, Any]]:
-    rows = fetch_all(db, "products", "id,sku,delisted_at," + ",".join(COMPARE_FIELDS),
+    # row_hash (a generated column, migration 009) stands in for the compared fields,
+    # so this reads ~40 bytes a product instead of the whole row.
+    rows = fetch_all(db, "products", "id,sku,delisted_at,price,original_price,row_hash",
                      vendor_id=("eq", vendor_id))
     return {r["sku"]: r for r in rows}
+
+
+def _money(v: Any) -> str:
+    """Format a price the way Postgres prints numeric(10, 2): PostgREST receives the float's
+    repr and rounds half away from zero."""
+    if v is None:
+        return ""
+    return str(Decimal(repr(float(v))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+def row_hash(item: dict[str, Any]) -> str:
+    """Python twin of products.row_hash (supabase/migrations/009_row_hash.sql)."""
+    parts = [item.get(f) or "" for f in ("title", "barcode", "brand", "category", "subcategory",
+                                          "url", "image_url")]
+    parts += [_money(item.get("price")), _money(item.get("original_price")),
+              "true" if item.get("in_stock", True) else "false"]
+    return hashlib.md5("\x1f".join(parts).encode()).hexdigest()[:16]
 
 
 def price_changed(old: dict[str, Any] | None, new: dict[str, Any]) -> bool:
@@ -85,16 +103,7 @@ def price_changed(old: dict[str, Any] | None, new: dict[str, Any]) -> bool:
 
 
 def differs(old: dict[str, Any], new: dict[str, Any]) -> bool:
-    for f in COMPARE_FIELDS:
-        if f not in new:
-            continue
-        a, b = old.get(f), new.get(f)
-        if f in ("price", "original_price"):
-            if a is None or b is None or abs(float(a) - float(b)) > 0.001:
-                return True
-        elif a != b:
-            return True
-    return False
+    return old.get("row_hash") != row_hash(new)
 
 
 def split_on_timeout(write: Callable[[list[dict[str, Any]]], list[Any]],

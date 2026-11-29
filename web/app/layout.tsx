@@ -17,7 +17,7 @@ const bricolage = Bricolage_Grotesque({
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: {
-    default: 'The Angry Shopper — Cairo grocery prices, compared daily',
+    default: 'The Angry Shopper — Cairo grocery prices, compared twice a day',
     template: '%s · The Angry Shopper',
   },
   description:

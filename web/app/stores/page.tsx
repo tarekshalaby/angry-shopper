@@ -32,7 +32,7 @@ export default async function StoresPage() {
       <h1 className="font-display text-3xl font-extrabold tracking-tight sm:text-5xl">Which store is cheapest?</h1>
       <p className="mt-2 max-w-2xl text-sm text-muted sm:text-base">
         We line up {count(overview.compare)} identical products sold at more than one store and count who&apos;s cheapest.
-        Updated every morning.
+        Updated every morning and evening.
       </p>
 
       <section className="mt-6 rounded-card border border-line bg-card p-5 sm:p-6">

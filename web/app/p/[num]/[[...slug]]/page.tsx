@@ -199,7 +199,7 @@ export default async function ProductPage({ params }: Props) {
                 {h.startedToday
                   ? 'We started tracking this price today.'
                   : `No price changes since we started tracking it on ${shortDate(`${h.since}T12:00:00Z`)}.`}{' '}
-                We check every morning, so any change will show up here.
+                We check twice a day, so any change will show up here.
               </p>
             )}
           </section>

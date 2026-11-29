@@ -31,7 +31,8 @@ jobs:
         run: |
           python scraper/magento.py & magento=$!
           python scraper/metro.py & metro=$!
-          python scraper/talabat.py & talabat=$!
+          # Both read talabat.com, so they run one after the other to keep to one request per 1.5 s.
+          (s=0; python scraper/talabat.py || s=1; python scraper/talabat.py --store carrefour || s=1; exit $s) & talabat=$!
           python scraper/breadfast.py & breadfast=$!
           status=0
           wait $magento || status=1

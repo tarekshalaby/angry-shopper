@@ -1,4 +1,4 @@
-export type StoreSlug = 'gourmet' | 'hyperone' | 'seoudi' | 'spinneys' | 'metro' | 'talabat' | 'breadfast'
+export type StoreSlug = 'gourmet' | 'hyperone' | 'seoudi' | 'spinneys' | 'metro' | 'talabat' | 'breadfast' | 'carrefour'
 
 export type Store = {
   slug: StoreSlug
@@ -53,6 +53,12 @@ export const STORES: Store[] = [
     logo: '/stores/breadfast.png',
     site: 'breadfast.com',
     blurb: 'App-only grocery delivery with its own bakery and brands. Prices from the store that delivers to Dokki.',
+  },
+  {
+    slug: 'carrefour', name: 'Carrefour via Talabat', short: 'CF', color: '#1e4a9c', tint: '#eff4ff',
+    logo: '/stores/carrefour.png',
+    site: 'talabat.com',
+    blurb: 'Carrefour’s Obour Hypermarket as listed on Talabat. Carrefour’s own site doesn’t allow price checks, so its promotions there can differ.',
   },
 ]
 

@@ -18,7 +18,7 @@ export default async function AislesPage() {
   return (
     <Container className="pt-6 sm:pt-10">
       <h1 className="font-display text-3xl font-extrabold tracking-tight sm:text-4xl">All aisles</h1>
-      <p className="mt-1 text-sm text-muted sm:text-base">Every product from all seven stores, sorted onto the same shelves.</p>
+      <p className="mt-1 text-sm text-muted sm:text-base">Every product from all eight stores, sorted onto the same shelves.</p>
 
       <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {taxonomy.map(a => {

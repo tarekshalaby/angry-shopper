@@ -1,8 +1,15 @@
 """
-Talabat Mart scraper — one branch's catalogue from talabat.com's grocery JSON.
+Talabat grocery scraper — one storefront's catalogue from talabat.com's grocery JSON.
 
-Talabat Mart prices and stock are per branch (dark store). We track one branch, Dokki
-El Galaa Square. Each shelf (sub-category) is one JSON listing of 20 items per page:
+Used for two stores (--store):
+  talabat    Talabat Mart, Dokki El Galaa Square branch (dark store)
+  carrefour  Carrefour Obour Hypermarket, as listed on Talabat (the largest Carrefour range
+             there: ~9k products vs 4.7–8.8k at other Cairo branches). carrefouregypt.com itself
+             refuses automated requests (Akamai), so Talabat's listing is our source;
+             prices there may differ from Carrefour's own app.
+
+Prices and stock are per branch. Each shelf (sub-category) is one JSON listing of 20 items
+per page:
 
     /_next/data/manifests/grocery-items.json?aid=…&branchId=…&categorySlug=…&subCategorySlug=…
 
@@ -12,7 +19,7 @@ local runs here) but answers from GitHub Actions. If it starts refusing there, t
 scraper fails cleanly and the other stores carry on.
 
 Usage:
-    python scraper/talabat.py [--dry-run] [--max-shelves N]
+    python scraper/talabat.py [--store talabat|carrefour] [--dry-run] [--max-shelves N]
 """
 
 import argparse
@@ -38,12 +45,19 @@ logging.basicConfig(
     datefmt="%H:%M:%S",
 )
 log = logging.getLogger("talabat")
+
+# vendor slug → Talabat branch. seed: any shelf of that branch; its response carries the tree.
+STOREFRONTS: dict[str, dict[str, Any]] = {
+    "talabat": {"label": "TALABAT", "id": 613174, "slug": "dokki-el-galaa-square", "area_id": 8208,
+                "seed": ("bakery", "fresh-bakes-pastries")},
+    "carrefour": {"label": "CARREFOUR", "id": 743106, "slug": "carrefour-obour-hyper-market",
+                  "area_id": 8035, "seed": ("electronics", "kitchen-appliances")},
+}
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
-BRANCH = {"id": 613174, "slug": "dokki-el-galaa-square", "area_id": 8208}
+BRANCH: dict[str, Any] = STOREFRONTS["talabat"]
 FEED_URL = "https://www.talabat.com/_next/data/manifests/grocery-items.json"
 SHELF_URL = "https://www.talabat.com/egypt/grocery/{branch}/{slug}/{cat}/{sub}?aid={aid}"
-SEED_SHELF = ("bakery", "fresh-bakes-pastries")   # any shelf works; it returns the full tree
 PAGE_SIZE = 20
 REQUEST_DELAY = 1.5
 MAX_RETRIES = 3
@@ -112,7 +126,7 @@ async def fetch_page(client: httpx.AsyncClient, cat: str, sub: str, page: int) -
                 raise RuntimeError("talabat.com refused the request (403)") from e
             if attempt == MAX_RETRIES:
                 raise
-            log.warning("[TALABAT → %s/%s] page %d failed (%s), retry %d", cat, sub, page, e, attempt)
+            log.warning("[%s → %s/%s] page %d failed (%s), retry %d", BRANCH["label"], cat, sub, page, e, attempt)
             await asyncio.sleep(5 * attempt)
     raise AssertionError("unreachable")
 
@@ -120,10 +134,10 @@ async def fetch_page(client: httpx.AsyncClient, cat: str, sub: str, page: int) -
 async def fetch_all(max_shelves: int | None = None) -> list[dict[str, Any]]:
     products: dict[str, dict[str, Any]] = {}
     async with httpx.AsyncClient(headers=HEADERS, timeout=30, follow_redirects=False) as client:
-        seed = await fetch_page(client, *SEED_SHELF, 1)
+        seed = await fetch_page(client, *BRANCH["seed"], 1)
         tree = seed.get("categories") or []
         shelves = [(c, s) for c in tree for s in (c.get("subCategories") or []) if s.get("count")]
-        log.info("[TALABAT] %d categories, %d shelves, %d products listed",
+        log.info("[%s] %d categories, %d shelves, %d products listed", BRANCH["label"],
                  len(tree), len(shelves), sum(s.get("count") or 0 for _, s in shelves))
         if max_shelves:
             shelves = shelves[:max_shelves]
@@ -141,10 +155,10 @@ async def fetch_all(max_shelves: int | None = None) -> list[dict[str, Any]]:
                 except RuntimeError as e:
                     if "403" in str(e):
                         raise
-                    log.error("[TALABAT → %s] page %d failed: %s", label, page, e)
+                    log.error("[%s → %s] page %d failed: %s", BRANCH["label"], label, page, e)
                     break
                 except Exception as e:
-                    log.error("[TALABAT → %s] page %d failed: %s", label, page, e)
+                    log.error("[%s → %s] page %d failed: %s", BRANCH["label"], label, page, e)
                     break
                 data = state.get("itemsData") or {}
                 items = data.get("items") or []
@@ -153,27 +167,30 @@ async def fetch_all(max_shelves: int | None = None) -> list[dict[str, Any]]:
                 if page == 1:
                     seen_first = ids
                 elif ids and ids == seen_first:
-                    log.warning("[TALABAT → %s] page %d repeats page 1; paging not supported?", label, page)
+                    log.warning("[%s → %s] page %d repeats page 1; paging not supported?", BRANCH["label"], label, page)
                     break
                 for item in items:
                     parsed = parse_item(item, cat["name"], sub["name"], url)
                     if parsed:
                         products.setdefault(parsed["sku"], parsed)
-                log.info("[TALABAT → %s] page %d/%d — %d items", label, page, pages, len(items))
+                log.info("[%s → %s] page %d/%d — %d items", BRANCH["label"], label, page, pages, len(items))
                 if not items:
                     break
                 page += 1
 
     with_barcode = sum(1 for p in products.values() if p["barcode"])
-    log.info("[TALABAT] fetched %d products (%d with barcodes)", len(products), with_barcode)
+    log.info("[%s] fetched %d products (%d with barcodes)", BRANCH["label"], len(products), with_barcode)
     return list(products.values())
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--store", choices=sorted(STOREFRONTS), default="talabat")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--max-shelves", type=int, help="only fetch the first N shelves (testing)")
     args = parser.parse_args()
+    global BRANCH
+    BRANCH = STOREFRONTS[args.store]
 
     if args.dry_run:
         items = asyncio.run(fetch_all(args.max_shelves))
@@ -182,17 +199,17 @@ def main() -> int:
         return 0 if items else 1
 
     db = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
-    vendor_id = db.table("vendors").select("id").eq("slug", "talabat").single().execute().data["id"]
+    vendor_id = db.table("vendors").select("id").eq("slug", args.store).single().execute().data["id"]
     run_id = start_run(db, vendor_id)
     try:
         items = asyncio.run(fetch_all())
         if not items:
             raise RuntimeError("no products fetched")
-        changes = save_products(db, "TALABAT", vendor_id, items)
+        changes = save_products(db, BRANCH["label"], vendor_id, items)
         finish_run(db, run_id, products_seen=len(items), price_changes=changes)
         return 0
     except Exception as e:
-        log.exception("[TALABAT] run failed")
+        log.exception("[%s] run failed", BRANCH["label"])
         finish_run(db, run_id, error=str(e))
         return 1
 

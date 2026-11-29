@@ -38,7 +38,7 @@ export default async function Home() {
             Stop overpaying for groceries in Cairo.
           </h1>
           <p className="mt-2 max-w-2xl text-[14px] text-ink-2 sm:mt-3 sm:text-lg">
-            We compare <b className="tabular">{count(overview.offers)}</b> prices across seven grocery stores twice
+            We compare <b className="tabular">{count(overview.offers)}</b> prices across eight grocery stores twice
             a day and show you where each item is cheapest today.
           </p>
           <div className="mt-4 max-w-2xl sm:mt-6">

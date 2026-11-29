@@ -11,6 +11,8 @@ export type Store = {
   blurb: string
   /** Where the prices really come from, when it isn't the store's own site (shown as a quiet "(via …)"). */
   via?: { name: string; mark: string }
+  /** App store links, for a store whose website shouldn't be linked to (Oscar's certificate has expired). */
+  apps?: { ios: string; android: string }
   /** Plain-text name for titles, tooltips and aria labels: "Carrefour (via Talabat)". */
   label: string
 }
@@ -73,6 +75,10 @@ const STORE_LIST: StoreInput[] = [
     slug: 'oscar', name: 'Oscar', short: 'OS', color: '#323f62', tint: '#eef1f8',
     logo: '/stores/oscar.png',
     site: 'oscarstores.com',
+    apps: {
+      ios: 'https://apps.apple.com/app/id6747345648',
+      android: 'https://play.google.com/store/apps/details?id=com.zazome.oscarstore',
+    },
     blurb: 'Cairo supermarket chain with its own dairy, bakery and ready meals. Prices from its app, the same at every branch.',
   },
 ]

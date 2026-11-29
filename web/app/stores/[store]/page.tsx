@@ -66,9 +66,18 @@ export default async function StorePage({ params }: Props) {
               ))}
             </dl>
           )}
-          <a href={`https://${s.site}`} target="_blank" rel="nofollow noopener noreferrer" className="mt-5 inline-block text-sm font-semibold underline">
-            Shop at {s.site} ↗
-          </a>
+          {s.apps ? (
+            <p className="mt-5 text-sm font-semibold">
+              Shop in the {s.name} app:{' '}
+              <a href={s.apps.ios} target="_blank" rel="nofollow noopener noreferrer" className="underline">iPhone ↗</a>
+              {' · '}
+              <a href={s.apps.android} target="_blank" rel="nofollow noopener noreferrer" className="underline">Android ↗</a>
+            </p>
+          ) : (
+            <a href={`https://${s.site}`} target="_blank" rel="nofollow noopener noreferrer" className="mt-5 inline-block text-sm font-semibold underline">
+              Shop at {s.site} ↗
+            </a>
+          )}
         </Container>
       </section>
 

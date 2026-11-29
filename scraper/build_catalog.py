@@ -231,6 +231,52 @@ def title_edges(items: list[Item]) -> list[tuple[float, float, Item, Item]]:
     return edges
 
 
+# Words that name a variant (flavour, scent, type). Two names that differ by one of these
+# are different products, however much else they share.
+VARIANT_WORDS = {
+    "vanilla", "chocolate", "choco", "cocoa", "strawberry", "raspberry", "blueberry", "berry",
+    "cherry", "banana", "mango", "apple", "orange", "lemon", "lime", "peach", "apricot", "pear",
+    "pineapple", "grape", "guava", "pomegranate", "coconut", "caramel", "hazelnut", "peanut",
+    "almond", "pistachio", "honey", "mint", "spearmint", "cinnamon", "coffee", "tea", "cheese",
+    "cheddar", "paprika", "chili", "chilli", "spicy", "hot", "sweet", "sour", "salted", "salt",
+    "pepper", "garlic", "onion", "tomato", "ketchup", "bbq", "barbecue", "chicken", "beef", "meat",
+    "tuna", "shrimp", "light", "lite", "diet", "zero", "sugar", "free", "low", "fat", "skimmed",
+    "full", "whole", "brown", "white", "red", "green", "yellow", "dark", "milk", "cream", "creamy",
+    "lavender", "rose", "jasmine", "aloe", "oud", "musk", "baby", "kids", "men", "women", "mini",
+    "large", "small", "jumbo", "max", "extra", "double", "triple", "plus", "pro", "night", "day",
+}
+
+
+def containment_edges(items: list[Item]) -> list[tuple[float, float, Item, Item]]:
+    """
+    For products without barcodes (Metro, some Talabat): same brand word, same size, and
+    every word of the shorter name appears in the longer one, which adds at most three
+    descriptive words ("Heinz Mayonnaise" ⊂ "Heinz Classic Mayonnaise"), none of them a
+    flavour or variant.
+    """
+    buckets: dict[tuple[str, str | None, float], list[Item]] = defaultdict(list)
+    for it in items:
+        if it.first_word and it.size.qty and "+" not in it.title:
+            buckets[(it.first_word, it.size.unit, round(it.size.qty * (it.size.pack or 1), 2))].append(it)
+    edges = []
+    for group in buckets.values():
+        for i, a in enumerate(group):
+            for b in group[i + 1:]:
+                if a.vendor == b.vendor or a.nums != b.nums or (a.barcode and b.barcode):
+                    continue
+                if not sizes_compatible(a.size, b.size, strict=True):
+                    continue
+                short, long = sorted((a.toks - NOISE, b.toks - NOISE), key=len)
+                extra = long - short
+                if len(short) < 2 or not short <= long or len(extra) > 3 or extra & VARIANT_WORDS:
+                    continue
+                if max(a.price, b.price) / min(a.price, b.price) > TITLE_PRICE_RATIO:
+                    continue
+                # Below strict title matches, so those merge first.
+                edges.append((0.5 + 0.2 * jaccard(a.toks, b.toks), TITLE_PRICE_RATIO, a, b))
+    return edges
+
+
 class Groups:
     """Union-find where each group holds at most one product per store."""
 
@@ -269,14 +315,17 @@ def link(items: list[Item]) -> list[list[Item]]:
     edges = barcode_edges(items)
     n_barcode = len(edges)
     edges += title_edges(items)
+    n_title = len(edges) - n_barcode
+    edges += containment_edges(items)
     edges.sort(key=lambda e: -e[0])
     groups = Groups(items)
     accepted = Counter()
     for score, ratio, a, b in edges:
         if groups.try_merge(a, b, ratio):
-            accepted["barcode" if score >= 2 else "title"] += 1
-    log.info("Edges: %d barcode, %d title candidates → merged %d by barcode, %d by title",
-             n_barcode, len(edges) - n_barcode, accepted["barcode"], accepted["title"])
+            accepted["barcode" if score >= 2 else "title" if score >= TITLE_MIN_JACCARD else "name"] += 1
+    log.info("Edges: %d barcode, %d title, %d name-containment candidates → merged %d by barcode, "
+             "%d by title, %d by name", n_barcode, n_title, len(edges) - n_barcode - n_title,
+             accepted["barcode"], accepted["title"], accepted["name"])
     return groups.all()
 
 

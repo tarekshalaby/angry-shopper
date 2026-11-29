@@ -9,9 +9,17 @@ export type Store = {
   logo: string      // square logo mark in /public/stores
   site: string
   blurb: string
+  /** Where the prices really come from, when it isn't the store's own site (shown as a quiet "(via …)"). */
+  via?: { name: string; mark: string }
+  /** Plain-text name for titles, tooltips and aria labels: "Carrefour (via Talabat)". */
+  label: string
 }
 
-export const STORES: Store[] = [
+type StoreInput = Omit<Store, 'label'>
+
+const withLabel = (s: StoreInput): Store => ({ ...s, label: s.via ? `${s.name} (via ${s.via.name})` : s.name })
+
+const STORE_LIST: StoreInput[] = [
   {
     slug: 'hyperone', name: 'Hyper One', short: 'H1', color: '#e1251b', tint: '#fef2f2',
     logo: '/stores/hyperone.png',
@@ -55,20 +63,23 @@ export const STORES: Store[] = [
     blurb: 'App-only grocery delivery with its own bakery and brands. Prices from the store that delivers to Dokki.',
   },
   {
-    slug: 'carrefour', name: 'Carrefour via Talabat', short: 'CF', color: '#1e4a9c', tint: '#eff4ff',
+    slug: 'carrefour', name: 'Carrefour', short: 'CF', color: '#1e4a9c', tint: '#eff4ff',
     logo: '/stores/carrefour.png',
     site: 'talabat.com',
+    via: { name: 'Talabat', mark: '/stores/talabat-wordmark.png' },
     blurb: 'Carrefour’s Obour Hypermarket as listed on Talabat. Carrefour’s own site doesn’t allow price checks, so its promotions there can differ.',
   },
 ]
 
+export const STORES: Store[] = STORE_LIST.map(withLabel)
+
 export const STORE_BY_SLUG = Object.fromEntries(STORES.map(s => [s.slug, s])) as Record<StoreSlug, Store>
 
 export function store(slug: string): Store {
-  return STORE_BY_SLUG[slug as StoreSlug] ?? {
+  return STORE_BY_SLUG[slug as StoreSlug] ?? withLabel({
     slug: slug as StoreSlug, name: slug, short: slug.slice(0, 2).toUpperCase(),
     color: '#525252', tint: '#f5f5f5', logo: '', site: '', blurb: '',
-  }
+  })
 }
 
 export function isStore(slug: string | undefined | null): slug is StoreSlug {

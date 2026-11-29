@@ -93,7 +93,7 @@ export default async function DealsPage({ searchParams }: Props) {
           </EmptyState>
         ) : (
           <EmptyState emoji="🔍" title="Nothing matches these filters">
-            Try another aisle{storeSlug ? ` or a store other than ${store(storeSlug).name}` : ''}.
+            Try another aisle{storeSlug ? ` or a store other than ${store(storeSlug).label}` : ''}.
           </EmptyState>
         )}
         <ShowMore path={path} params={params} shown={items.length} total={total} />

@@ -21,7 +21,7 @@ export const metadata: Metadata = {
     template: '%s · The Angry Shopper',
   },
   description:
-    'Compare grocery prices at Hyper One, Seoudi, Spinneys, Metro and Gourmet. Find today’s deals, price drops and the cheapest store for your shopping list.',
+    'Compare grocery prices at Hyper One, Seoudi, Spinneys, Metro, Gourmet, Talabat Mart, Breadfast and Carrefour. Find today’s deals, price drops and the cheapest store for your shopping list.',
   openGraph: { siteName: 'The Angry Shopper', type: 'website', locale: 'en_EG' },
   twitter: { card: 'summary_large_image' },
 }

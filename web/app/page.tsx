@@ -46,7 +46,7 @@ export default async function Home() {
               <SearchBox size="lg" placeholder="Milk, rice, Nescafé, diapers…" />
             </Suspense>
           </div>
-          <div className="mt-4 sm:mt-5">
+          <div className="mt-4 max-w-2xl sm:mt-5">
             <StoreLogoRow />
           </div>
           <dl className="mt-4 grid max-w-2xl grid-cols-3 gap-2 sm:mt-6">

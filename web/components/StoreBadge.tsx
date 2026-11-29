@@ -29,12 +29,35 @@ export function StoreLogo({ slug, size = 20, className = '' }: { slug: string; s
   )
 }
 
+/**
+ * The store's name as text. A store whose prices come from somewhere else (Carrefour, from its Talabat
+ * listing) gets a quiet "(via talabat)" after the name: light, faded and slightly smaller, so it's clear
+ * without competing with the name. Big headings pass a smaller `viaSize`.
+ */
+export function StoreTitle({ slug, viaSize = 'text-[0.85em]' }: { slug: string; viaSize?: string }) {
+  const s = store(slug)
+  if (!s.via) return <>{s.name}</>
+  return (
+    <>
+      {s.name}{' '}
+      {/* The space sits outside the span so a narrow tile can wrap "(via talabat)" onto its own line. */}
+      <span className={`whitespace-nowrap font-sans font-light tracking-normal opacity-60 ${viaSize}`}>
+        {'(via '}
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={s.via.mark} alt={s.via.name} className="inline-block h-[0.72em] w-auto align-baseline" />
+        {')'}
+      </span>
+    </>
+  )
+}
+
 /** Logo + name, in plain text colour. */
 export function StoreName({ slug, size = 16, className = '' }: { slug: string; size?: number; className?: string }) {
   return (
     <span className={`inline-flex min-w-0 items-center gap-1.5 font-semibold text-ink ${className}`}>
       <StoreLogo slug={slug} size={size} />
-      <span className="truncate">{store(slug).name}</span>
+      {/* No truncation: in a narrow column "(via talabat)" wraps under the name instead of becoming "…". */}
+      <span className="min-w-0 leading-tight"><StoreTitle slug={slug} /></span>
     </span>
   )
 }
@@ -47,7 +70,7 @@ export function StorePill({ slug, size = 'md', href }: { slug: string; size?: 's
   const body = (
     <>
       <StoreLogo slug={slug} size={size === 'sm' ? 16 : 20} />
-      {s.name}
+      <StoreTitle slug={s.slug} />
     </>
   )
   return href ? (

@@ -5,6 +5,7 @@ import { Logo } from './Logo'
 import { Container } from './Layout'
 import { TopNav } from './Nav'
 import { SearchBox } from './SearchBox'
+import { StoreTitle } from './StoreBadge'
 
 export function Header() {
   return (
@@ -50,7 +51,7 @@ export function Footer() {
           <h3 className="font-bold">Stores we check</h3>
           <ul className="mt-2 space-y-1.5 text-muted">
             {STORES.map(s => (
-              <li key={s.slug}><Link href={`/stores/${s.slug}`} className="hover:text-ink">{s.name}</Link></li>
+              <li key={s.slug}><Link href={`/stores/${s.slug}`} className="hover:text-ink"><StoreTitle slug={s.slug} /></Link></li>
             ))}
           </ul>
         </div>

@@ -2,11 +2,11 @@ import type { Metadata } from 'next'
 import Link from 'next/link'
 import { StoreRanking } from '@/components/Blocks'
 import { Container } from '@/components/Layout'
-import { StoreLogo } from '@/components/StoreBadge'
+import { StoreLogo, StoreTitle } from '@/components/StoreBadge'
 import { aisleLook } from '@/lib/aisles'
 import { getOverview, getStoreStats } from '@/lib/catalog'
 import { count, pct } from '@/lib/format'
-import { STORES, store, type StoreSlug } from '@/lib/stores'
+import { STORES, type StoreSlug } from '@/lib/stores'
 
 export const dynamic = 'force-dynamic'
 
@@ -47,7 +47,7 @@ export default async function StoresPage() {
           return (
             <Link key={s.slug} href={`/stores/${s.slug}`} className="group rounded-card border border-line bg-card p-4 transition hover:border-ink/25">
               <p className="flex items-center gap-2.5 font-display text-lg font-extrabold">
-                <StoreLogo slug={s.slug} size={32} /> {s.name}
+                <StoreLogo slug={s.slug} size={32} /> <span><StoreTitle slug={s.slug} /></span>
               </p>
               <p className="mt-2 text-xs text-muted">{s.blurb}</p>
               <dl className="mt-3 grid grid-cols-2 gap-2 text-xs">
@@ -75,7 +75,7 @@ export default async function StoresPage() {
               {ranked.map(a => (
                 <tr key={a.slug} className="border-b border-line-2 last:border-0">
                   <th className="sticky left-0 bg-card p-3 text-left font-bold">
-                    <span className="flex items-center gap-2 whitespace-nowrap"><StoreLogo slug={a.slug} size={20} />{a.name}</span>
+                    <span className="flex items-center gap-2 whitespace-nowrap"><StoreLogo slug={a.slug} size={20} /><span><StoreTitle slug={a.slug} /></span></span>
                   </th>
                   {ranked.map(b => {
                     const v = stats[a.slug]?.versus[b.slug]
@@ -143,7 +143,7 @@ function StoreHead({ slug }: { slug: string }) {
     <th className="p-3 font-bold text-ink">
       <span className="flex flex-col items-center gap-1 whitespace-nowrap">
         <StoreLogo slug={slug} size={24} />
-        {store(slug).name}
+        <span><StoreTitle slug={slug} /></span>
       </span>
     </th>
   )

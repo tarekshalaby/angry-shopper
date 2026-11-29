@@ -4,7 +4,7 @@ import { count, pct } from '@/lib/format'
 import type { Aisle, StoreStat } from '@/lib/item'
 import { STORES, type StoreSlug } from '@/lib/stores'
 import { ArrowRightIcon } from './icons'
-import { StoreLogo } from './StoreBadge'
+import { StoreLogo, StoreTitle } from './StoreBadge'
 
 export function AisleGrid({ aisles, compact = false }: { aisles: Aisle[]; compact?: boolean }) {
   return (
@@ -46,7 +46,7 @@ export function StoreRanking({ stats, limit }: { stats: Record<StoreSlug, StoreS
               <span className="flex items-center gap-2 font-bold">
                 <span className="w-4 text-faint tabular">{i + 1}</span>
                 <StoreLogo slug={s.slug} size={22} />
-                <span className="group-hover:underline">{s.name}</span>
+                <span className="group-hover:underline"><StoreTitle slug={s.slug} /></span>
               </span>
               <span className="text-muted tabular">
                 {st.premium != null && st.premium > 0.05 ? `+${st.premium.toFixed(1)}% vs cheapest` : 'often cheapest'}
@@ -103,21 +103,31 @@ export function HowItWorks() {
   )
 }
 
-export function StoreLogoRow({ active }: { active?: StoreSlug }) {
+/**
+ * Every store as an even grid of logo tiles: four per row on phones, one row from tablet width up.
+ * Equal columns keep the rows balanced however long the names are; a long name wraps under its own logo.
+ */
+export function StoreLogoRow({ active, className = '' }: { active?: StoreSlug; className?: string }) {
   return (
-    <div className="-mx-4 flex gap-2 overflow-x-auto px-4 scrollbar-none sm:mx-0 sm:flex-wrap sm:px-0">
+    <div className={`grid grid-cols-4 gap-1.5 sm:gap-2 ${COLS[STORES.length] ?? 'sm:grid-cols-8'} ${className}`}>
       {STORES.map(s => (
         <Link
           key={s.slug}
           href={`/stores/${s.slug}`}
-          className={`inline-flex shrink-0 items-center gap-1.5 rounded-full py-1 pl-1 pr-3 text-xs font-bold transition ${
+          aria-current={active === s.slug ? 'page' : undefined}
+          className={`flex min-w-0 flex-col items-center gap-1 rounded-xl px-1 pb-1.5 pt-2 text-center text-[11px] font-bold leading-tight transition ${
             active === s.slug ? 'bg-ink text-white' : 'bg-card text-ink ring-1 ring-line hover:ring-ink/30'
           }`}
         >
-          <StoreLogo slug={s.slug} size={20} />
-          {s.name}
+          <StoreLogo slug={s.slug} size={28} />
+          <span className="max-w-full">
+            <StoreTitle slug={s.slug} />
+          </span>
         </Link>
       ))}
     </div>
   )
 }
+
+// Tailwind needs whole class names; one row of tiles from `sm` up, whatever the store count.
+const COLS: Record<number, string> = { 8: 'sm:grid-cols-8', 9: 'sm:grid-cols-9', 10: 'sm:grid-cols-10' }

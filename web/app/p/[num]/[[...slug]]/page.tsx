@@ -6,7 +6,7 @@ import { Breadcrumbs, Container, Shelf } from '@/components/Layout'
 import { PriceChart, type Series } from '@/components/PriceChart'
 import { ProductImage } from '@/components/ProductImage'
 import { ShareButtons } from '@/components/ShareButtons'
-import { StoreLogo } from '@/components/StoreBadge'
+import { StoreLogo, StoreTitle } from '@/components/StoreBadge'
 import { ArrowDownIcon, ArrowUpIcon, ExternalIcon } from '@/components/icons'
 import { aisleLook } from '@/lib/aisles'
 import { getAisle, getCheaperAlternatives, getHistory, getItem, getShelfNeighbours, type HistoryPoint } from '@/lib/catalog'
@@ -28,8 +28,8 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const item = await load(params)
   if (!item) return {}
   const where = item.n_stores > 1
-    ? `EGP ${price(item.best_price)} at ${store(item.best_vendor).name}, vs up to EGP ${price(item.max_price)} elsewhere.`
-    : `EGP ${price(item.best_price)} at ${store(item.best_vendor).name}.`
+    ? `EGP ${price(item.best_price)} at ${store(item.best_vendor).label}, vs up to EGP ${price(item.max_price)} elsewhere.`
+    : `EGP ${price(item.best_price)} at ${store(item.best_vendor).label}.`
   return {
     title: item.title,
     description: `${item.title}: ${where} Compare prices across Cairo supermarkets.`,
@@ -94,8 +94,8 @@ export default async function ProductPage({ params }: Props) {
   const tied = live.filter(o => o.price <= best.price + 0.001)
   const multi = live.length > 1
   const shareText = multi
-    ? `${item.title}: EGP ${price(best.price)} at ${store(best.vendor).name} vs EGP ${price(item.max_price)} at ${store(live[live.length - 1].vendor).name}.`
-    : `${item.title}: EGP ${price(best.price)} at ${store(best.vendor).name}.`
+    ? `${item.title}: EGP ${price(best.price)} at ${store(best.vendor).label} vs EGP ${price(item.max_price)} at ${store(live[live.length - 1].vendor).label}.`
+    : `${item.title}: EGP ${price(best.price)} at ${store(best.vendor).label}.`
 
   const jsonLd = {
     '@context': 'https://schema.org',
@@ -152,7 +152,7 @@ export default async function ProductPage({ params }: Props) {
                     <span key={o.vendor} className="flex items-center gap-1.5">
                       {i > 0 && <span className="text-muted">or</span>}
                       <StoreLogo slug={o.vendor} size={20} />
-                      <span className="font-bold">{store(o.vendor).name}</span>
+                      <span className="font-bold"><StoreTitle slug={o.vendor} /></span>
                     </span>
                   ))}
                   {best.unit_price && <span className="text-muted">· {unitPrice(best.unit_price, best.unit)}</span>}
@@ -161,7 +161,7 @@ export default async function ProductPage({ params }: Props) {
               {multi && item.saving >= 0.5 && (
                 <div className="rounded-2xl bg-deal px-4 py-2.5 text-ink">
                   <p className="font-display text-2xl font-extrabold leading-none tabular">Save {egp(item.saving)} EGP</p>
-                  <p className="mt-1 text-xs font-semibold">{pct(item.saving_pct)} less than {store(live[live.length - 1].vendor).name}</p>
+                  <p className="mt-1 text-xs font-semibold">{pct(item.saving_pct)} less than <StoreTitle slug={live[live.length - 1].vendor} /></p>
                 </div>
               )}
             </div>
@@ -238,7 +238,7 @@ function OfferRow({ offer: o, best, first = false }: { offer: Offer; best: Offer
       <StoreLogo slug={s.slug} size={40} />
       <div className="min-w-0 flex-1">
         <p className="flex flex-wrap items-center gap-x-2 text-sm font-bold">
-          <Link href={`/stores/${s.slug}`} className="hover:underline">{s.name}</Link>
+          <Link href={`/stores/${s.slug}`} className="hover:underline"><StoreTitle slug={s.slug} /></Link>
           {first && <span className="rounded-full bg-save px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-white">Cheapest</span>}
           {!o.in_stock && <span className="text-xs font-semibold text-muted">Out of stock</span>}
         </p>
@@ -266,14 +266,14 @@ function OfferRow({ offer: o, best, first = false }: { offer: Offer; best: Offer
           href={o.url}
           target="_blank"
           rel="nofollow noopener noreferrer"
-          aria-label={`Open on ${s.name}'s website`}
+          aria-label={`Open at ${s.label}`}
           className="hidden h-10 shrink-0 items-center gap-1.5 rounded-full border border-line px-3 text-xs font-bold text-ink-2 hover:border-ink sm:inline-flex"
         >
           Shop <ExternalIcon size={14} />
         </a>
       )}
       {o.url && (
-        <a href={o.url} target="_blank" rel="nofollow noopener noreferrer" aria-label={`Open on ${s.name}'s website`}
+        <a href={o.url} target="_blank" rel="nofollow noopener noreferrer" aria-label={`Open at ${s.label}`}
           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-line text-ink-2 sm:hidden">
           <ExternalIcon size={16} />
         </a>

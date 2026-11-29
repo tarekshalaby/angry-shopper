@@ -5,7 +5,7 @@ import { itemPath, liveOffers, offerAt, type Deal, type Item, type Offer } from 
 import { store, type StoreSlug } from '@/lib/stores'
 import { AddButton } from './AddButton'
 import { ProductImage } from './ProductImage'
-import { StoreLogo, StoreName } from './StoreBadge'
+import { StoreLogo, StoreName, StoreTitle } from './StoreBadge'
 
 type Ribbon = { label: string; tone: 'drop' | 'sale' | 'gap' }
 
@@ -77,7 +77,7 @@ export function ItemTile({ item, focus, emphasis }: { item: Item; focus?: StoreS
             {unit && <p className="text-[11px] text-faint tabular">{unit}</p>}
             {cheaperElsewhere > 0.5 && (
               <p className="mt-1 text-[11px] font-semibold text-save">
-                {egp(cheaperElsewhere)} EGP less at {store(item.best_vendor).name}
+                {egp(cheaperElsewhere)} EGP less at <StoreTitle slug={item.best_vendor} />
               </p>
             )}
           </div>
@@ -85,7 +85,7 @@ export function ItemTile({ item, focus, emphasis }: { item: Item; focus?: StoreS
           {others.length > 0 && (
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 border-t border-dashed border-line pt-1.5">
               {others.slice(0, 4).map(o => (
-                <span key={o.vendor} className="flex items-center gap-1 text-[11px] text-muted tabular" title={`${store(o.vendor).name}: EGP ${price(o.price)}`}>
+                <span key={o.vendor} className="flex items-center gap-1 text-[11px] text-muted tabular" title={`${store(o.vendor).label}: EGP ${price(o.price)}`}>
                   <StoreLogo slug={o.vendor} size={14} />
                   {price(o.price)}
                 </span>

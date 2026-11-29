@@ -2,11 +2,12 @@ import type { Metadata } from 'next'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { Container, Shelf } from '@/components/Layout'
-import { StoreLogo } from '@/components/StoreBadge'
+import { StoreLogo, StoreTitle } from '@/components/StoreBadge'
 import { aisleLook } from '@/lib/aisles'
 import { dealShelf, getOverview, getStoreStats } from '@/lib/catalog'
 import { count, pct } from '@/lib/format'
-import { isStore, STORES, store } from '@/lib/stores'
+import { isStore, store } from '@/lib/stores'
+import { StoreLogoRow } from '@/components/Blocks'
 
 export const dynamic = 'force-dynamic'
 
@@ -17,8 +18,8 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   if (!isStore(slug)) return {}
   const s = store(slug)
   return {
-    title: `${s.name} prices & deals`,
-    description: `Today's deals at ${s.name}, where it's the cheapest Cairo supermarket and where you'll pay more.`,
+    title: `${s.label} prices & deals`,
+    description: `Today's deals at ${s.label}, where it's the cheapest Cairo supermarket and where you'll pay more.`,
   }
 }
 
@@ -44,21 +45,10 @@ export default async function StorePage({ params }: Props) {
     <>
       <section className="border-b border-line" style={{ background: `linear-gradient(180deg, ${s.tint}, transparent)` }}>
         <Container className="py-8 sm:py-12">
-          <div className="flex flex-wrap gap-2">
-            {STORES.map(o => (
-              <Link
-                key={o.slug}
-                href={`/stores/${o.slug}`}
-                className={`inline-flex items-center gap-1.5 rounded-full py-1 pl-1 pr-3 text-xs font-bold ${o.slug === slug ? 'bg-ink text-white' : 'bg-card text-ink ring-1 ring-line hover:ring-ink/30'}`}
-              >
-                <StoreLogo slug={o.slug} size={20} />
-                {o.name}
-              </Link>
-            ))}
-          </div>
+          <StoreLogoRow active={slug} className="max-w-3xl" />
           <h1 className="mt-5 flex items-center gap-3 font-display text-4xl font-extrabold tracking-tight sm:gap-4 sm:text-6xl">
             <StoreLogo slug={s.slug} size={56} className="sm:h-[72px]! sm:w-[72px]!" />
-            {s.name}
+            <span><StoreTitle slug={s.slug} viaSize="text-[0.4em]" /></span>
           </h1>
           <p className="mt-2 max-w-xl text-sm text-ink-2 sm:text-base">{s.blurb}</p>
           {st && (

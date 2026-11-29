@@ -26,12 +26,14 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
 | Spinneys | Magento GraphQL `mcprod.spinneys-egypt.com/graphql` | `alternative_skus` attribute |
 | Metro | HTML pages on `metro-markets.com` | none — title matching |
 | Talabat Mart | `talabat.com/_next/data/manifests/grocery-items.json`, one branch (Dokki El Galaa, 613174 / aid 8208), one request per shelf page | GTIN in item `attributes` |
+| Breadfast | JSON the app reads: `breadfast.com/warehouses-service/warehouses/subcategories[/{shelf}]`, one dark store (`WAREHOUSE_ID`), no login | none — title matching |
 
 - Magento: list everything with `products(search: "")`, 500 per page. Search caps at 10,000
   results; above that (Seoudi) the scraper walks top-level categories instead.
 - talabat.com blocks scripts from the developer's home network but answers honestly-identified requests from
   GitHub Actions; test Talabat changes there, and never disguise requests to get past a block.
-- Carrefour (Akamai), Breadfast/Rabbit (app-only) are not scrapable without much more work.
+- Carrefour (Akamai) and Rabbit (app-only) are not covered. Breadfast's endpoints were found by
+  capturing the app's traffic; don't call its origin `api.breadfast.com` directly.
 
 ---
 
@@ -41,6 +43,7 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
 scraper/magento.py        → Gourmet, Hyper One, Seoudi, Spinneys (concurrently)
 scraper/metro.py          → Metro
 scraper/talabat.py        → Talabat Mart (one branch)
+scraper/breadfast.py      → Breadfast (one dark store)
 scraper/build_catalog.py  → classify, link stores, deals, stats → `catalog` + `site_stats`
 ```
 - `store_db.py`: shared upsert / change-only price history.

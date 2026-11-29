@@ -58,7 +58,7 @@ BATCH = 250
 ATTR_BATCH = 1000
 
 # Preferred source for display titles/images: stores with clean, consistently cased names.
-TITLE_PREFERENCE = ["seoudi", "hyperone", "talabat", "gourmet", "metro", "spinneys"]
+TITLE_PREFERENCE = ["seoudi", "hyperone", "talabat", "breadfast", "gourmet", "metro", "spinneys"]
 
 
 @dataclass

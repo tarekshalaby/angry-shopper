@@ -17,7 +17,7 @@ export const metadata: Metadata = {
 const FAQ = [
   {
     q: 'Where do the prices come from?',
-    a: 'From each supermarket’s own online shop. Every morning and evening we read the price of every product listed on Hyper One, Seoudi, Spinneys, Metro, Gourmet and Talabat Mart.',
+    a: 'From each store’s own online shop or app. Every morning and evening we read the price of every product listed by Hyper One, Seoudi, Spinneys, Metro, Gourmet, Talabat Mart and Breadfast.',
   },
   {
     q: 'How do you know it’s the same product at two stores?',
@@ -49,7 +49,7 @@ export default async function AboutPage() {
       <h1 className="mt-4 font-display text-4xl font-extrabold tracking-tight sm:text-5xl">Why we&apos;re angry</h1>
       <p className="mt-4 text-lg text-ink-2">
         Grocery prices in Cairo change constantly, and the same bottle of oil can cost a lot more at one supermarket
-        than at the one next door. Nobody has time to check six apps before every shop, so we do it for you.
+        than at the one next door. Nobody has time to check seven apps before every shop, so we do it for you.
       </p>
       <dl className="mt-6 grid grid-cols-3 gap-2">
         {[

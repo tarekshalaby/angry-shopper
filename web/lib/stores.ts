@@ -1,4 +1,4 @@
-export type StoreSlug = 'gourmet' | 'hyperone' | 'seoudi' | 'spinneys' | 'metro' | 'talabat'
+export type StoreSlug = 'gourmet' | 'hyperone' | 'seoudi' | 'spinneys' | 'metro' | 'talabat' | 'breadfast'
 
 export type Store = {
   slug: StoreSlug
@@ -47,6 +47,12 @@ export const STORES: Store[] = [
     logo: '/stores/talabat.png',
     site: 'talabat.com',
     blurb: 'Talabat’s own delivery-only grocery. Prices from its Dokki (El Galaa Square) branch.',
+  },
+  {
+    slug: 'breadfast', name: 'Breadfast', short: 'BF', color: '#a90281', tint: '#fdf2fa',
+    logo: '/stores/breadfast.png',
+    site: 'breadfast.com',
+    blurb: 'App-only grocery delivery with its own bakery and brands. Prices from the store that delivers to Dokki.',
   },
 ]
 

@@ -29,8 +29,8 @@ export default async function Home() {
   return (
     <>
       <section className="border-b border-line bg-[radial-gradient(ellipse_at_top_right,#ffe1d6_0%,transparent_55%)]">
-        <Container className="grid items-center gap-10 py-5 sm:py-14 lg:grid-cols-[minmax(0,7fr)_minmax(0,4fr)]">
-          <div>
+        <Container className="grid grid-cols-1 items-center gap-10 py-5 sm:py-14 lg:grid-cols-[minmax(0,7fr)_minmax(0,4fr)]">
+          <div className="min-w-0">
           <p className="inline-flex items-center gap-1.5 rounded-full bg-card px-3 py-1 text-xs font-semibold text-muted ring-1 ring-line">
             <ClockIcon size={14} /> Prices checked {checked(overview.checked_at)}
           </p>

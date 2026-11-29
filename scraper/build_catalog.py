@@ -58,7 +58,7 @@ BATCH = 250
 ATTR_BATCH = 1000
 
 # Preferred source for display titles/images: stores with clean, consistently cased names.
-TITLE_PREFERENCE = ["seoudi", "hyperone", "talabat", "breadfast", "gourmet", "metro", "spinneys"]
+TITLE_PREFERENCE = ["seoudi", "hyperone", "talabat", "carrefour", "breadfast", "gourmet", "metro", "spinneys"]
 
 
 @dataclass
@@ -247,6 +247,18 @@ VARIANT_WORDS = {
 }
 
 
+CONNECTOR = re.compile(r"(?:&|\+|\band\b|\bwith\b|\bw/)\s*([a-z]+)")
+
+
+def added_ingredients(title: str) -> set[str]:
+    """Words right after '&', 'and', 'with' or '+': usually a second flavour or ingredient."""
+    return {_stem_word(w) for w in CONNECTOR.findall(ascii_lower(title))}
+
+
+def _stem_word(w: str) -> str:
+    return w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w
+
+
 def containment_edges(items: list[Item]) -> list[tuple[float, float, Item, Item]]:
     """
     For products without barcodes (Metro, some Talabat): same brand word, same size, and
@@ -270,6 +282,9 @@ def containment_edges(items: list[Item]) -> list[tuple[float, float, Item, Item]
                 extra = long - short
                 if len(short) < 2 or not short <= long or len(extra) > 3 or extra & VARIANT_WORDS:
                     continue
+                longer = a if len(a.toks - NOISE) >= len(b.toks - NOISE) else b
+                if extra & added_ingredients(longer.title):
+                    continue                       # "Chocolate & Cranberry" is not "Chocolate"
                 if max(a.price, b.price) / min(a.price, b.price) > TITLE_PRICE_RATIO:
                     continue
                 # Below strict title matches, so those merge first.

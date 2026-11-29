@@ -24,6 +24,8 @@ PACK = re.compile(
     r"|\b(\d+)\s*(?:\+\s*(\d+)\s*)?(?:pack|pk|packs)\b"
     r"|\b(\d+)\s*\+\s*(\d+)\s*free\b"
 )
+# Seoudi-style "1 Liter - 2 Pieces": a count after the size, set off by a dash or comma, is a pack.
+TRAILING_PACK = re.compile(r"[-,]\s*(\d+)\s*(?:pieces|piece|pcs|pc|cans|bottles)\b")
 PIECES = re.compile(
     r"(?<!size )\b(\d+)\s*(?:pcs|pc|pieces|piece|rolls|roll|sheets|bags|teabags|sachets|sticks|capsules|"
     r"caps|tablets|tabs|diapers|wipes|count|ct|cans|bottles|eggs|units)\b"
@@ -94,12 +96,14 @@ def parse_size(title: str) -> Size:
             pack = int(e) + int(f)
         pack = pack if 1 < pack <= 200 else 1
 
-    sizes = [(UNITS[u][0], _num(n) * UNITS[u][1]) for n, u in SIZE.findall(t)]
+    sizes = [(UNITS[m.group(2)][0], _num(m.group(1)) * UNITS[m.group(2)][1], m.end()) for m in SIZE.finditer(t)]
     sizes = [s for s in sizes if s[1] > 0]
     if sizes:
-        unit, qty = sizes[0]
+        unit, qty, end = sizes[0]
         if unit == "g" and qty < 1:        # "0.5 g" style noise
             return Size(None, None, pack)
+        if pack == 1 and (m := TRAILING_PACK.search(t, end)) and 1 < int(m.group(1)) <= 48:
+            pack = int(m.group(1))
         return Size(qty, unit, pack)
 
     counts = [int(n) for n in PIECES.findall(t)]
@@ -123,14 +127,21 @@ def unit_price(price: float, size: Size) -> tuple[float | None, str | None]:
 
 
 def sizes_compatible(a: Size, b: Size, *, strict: bool) -> bool:
-    """Same pack count and roughly the same size. `strict` requires both sizes known."""
+    """
+    Same pack count and roughly the same size. `strict` (name-only matches) requires both
+    sizes known and within 4%: 45 g and 50 g jars are different products. Barcode matches
+    allow 12%, since stores round or misstate sizes of the same item.
+    """
     if a.pack != b.pack:
         return False
     if not a.qty or not b.qty:
         return not strict
     if (a.unit == "pc") != (b.unit == "pc"):
         return False
-    tolerance = 1.12 if a.unit == b.unit else 1.25     # g vs ml for creams, yoghurts...
+    if a.unit == b.unit:
+        tolerance = 1.04 if strict else 1.12
+    else:
+        tolerance = 1.25                                # g vs ml for creams, yoghurts...
     return max(a.qty, b.qty) / min(a.qty, b.qty) <= tolerance
 
 

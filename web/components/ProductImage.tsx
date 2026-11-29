@@ -23,17 +23,21 @@ export function ProductImage({ src, alt, fallback = '🛒', className = '', eage
     )
   }
   return (
-    // Store CDNs serve sized images (Talabat's on request); a plain img avoids proxying 35k remote images.
-    // eslint-disable-next-line @next/next/no-img-element
-    <img
-      src={sized(src)}
-      alt={alt}
-      loading={eager ? 'eager' : 'lazy'}
-      fetchPriority={eager ? 'high' : undefined}
-      decoding="async"
-      referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
-      className={`h-full w-full object-contain ${className}`}
-    />
+    // The img is absolutely positioned so a tall photo can't stretch its square (aspect-ratio) box:
+    // in normal flow its intrinsic height counts towards the box's minimum height.
+    <span className={`relative block h-full w-full ${className}`}>
+      {/* Store CDNs serve sized images (Talabat's on request); a plain img avoids proxying 35k remote images. */}
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={sized(src)}
+        alt={alt}
+        loading={eager ? 'eager' : 'lazy'}
+        fetchPriority={eager ? 'high' : undefined}
+        decoding="async"
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(true)}
+        className="absolute inset-0 h-full w-full object-contain"
+      />
+    </span>
   )
 }

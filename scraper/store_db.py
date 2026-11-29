@@ -30,7 +30,15 @@ def fetch_all(db: Client, table: str, columns: str, key: str = "id", page: int =
             q = getattr(q, op)(col, val)
         if last is not None:
             q = q.gt(key, last)
-        batch = with_retries(lambda: q.execute().data)
+        try:
+            batch = with_retries(lambda: q.execute().data)
+        except APIError as e:
+            # A cold or throttled disk makes big pages time out: read smaller pages instead.
+            if e.code != "57014" or page <= 100:
+                raise
+            page //= 2
+            log.warning("Reading %s timed out, continuing with pages of %d", table, page)
+            continue
         rows.extend(batch)
         if len(batch) < page:
             return rows
@@ -48,7 +56,7 @@ def with_retries(call: Callable[[], Any], attempts: int = 4) -> Any:
             if attempt == attempts:
                 raise
             log.warning("Database call failed (%s), retry %d/%d", e, attempt, attempts - 1)
-            time.sleep(3 * attempt)
+            time.sleep(10 * attempt)
     raise AssertionError("unreachable")
 
 

@@ -2,7 +2,7 @@ import Link from 'next/link'
 import { aisleLook } from '@/lib/aisles'
 import { egp, price } from '@/lib/format'
 import { itemPath, liveOffers, type Item } from '@/lib/item'
-import { store } from '@/lib/stores'
+import { StoreName } from './StoreBadge'
 import { ProductImage } from './ProductImage'
 
 /** A real product priced at several stores; bars show how much more each store charges. */
@@ -27,8 +27,8 @@ export function HeroExample({ item }: { item: Item }) {
           const extra = o.price - min
           const best = extra < 0.005
           return (
-            <li key={o.vendor} className="grid grid-cols-[5.5rem_1fr_4.5rem] items-center gap-3 text-sm">
-              <span className="truncate font-bold" style={{ color: store(o.vendor).color }}>{store(o.vendor).name}</span>
+            <li key={o.vendor} className="grid grid-cols-[7rem_1fr_4.5rem] items-center gap-3 text-sm">
+              <StoreName slug={o.vendor} size={22} className="font-bold" />
               {best ? (
                 <span className="justify-self-start rounded-full bg-save px-2.5 py-0.5 text-[11px] font-extrabold uppercase tracking-wide text-white">Cheapest</span>
               ) : (

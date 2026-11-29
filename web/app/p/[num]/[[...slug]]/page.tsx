@@ -6,7 +6,7 @@ import { Breadcrumbs, Container, Shelf } from '@/components/Layout'
 import { PriceChart, type Series } from '@/components/PriceChart'
 import { ProductImage } from '@/components/ProductImage'
 import { ShareButtons } from '@/components/ShareButtons'
-import { StoreDot } from '@/components/StoreBadge'
+import { StoreLogo } from '@/components/StoreBadge'
 import { ArrowDownIcon, ArrowUpIcon, ExternalIcon } from '@/components/icons'
 import { aisleLook } from '@/lib/aisles'
 import { getAisle, getCheaperAlternatives, getHistory, getItem, getShelfNeighbours, type HistoryPoint } from '@/lib/catalog'
@@ -151,8 +151,8 @@ export default async function ProductPage({ params }: Props) {
                   {tied.map((o, i) => (
                     <span key={o.vendor} className="flex items-center gap-1.5">
                       {i > 0 && <span className="text-muted">or</span>}
-                      <StoreDot slug={o.vendor} />
-                      <span className="font-bold" style={{ color: store(o.vendor).color }}>{store(o.vendor).name}</span>
+                      <StoreLogo slug={o.vendor} size={20} />
+                      <span className="font-bold">{store(o.vendor).name}</span>
                     </span>
                   ))}
                   {best.unit_price && <span className="text-muted">· {unitPrice(best.unit_price, best.unit)}</span>}
@@ -235,10 +235,10 @@ function OfferRow({ offer: o, best, first = false }: { offer: Offer; best: Offer
         first ? 'border-save ring-1 ring-save' : 'border-line'
       } ${o.in_stock ? '' : 'opacity-50'}`}
     >
-      <span className="h-10 w-1.5 shrink-0 rounded-full" style={{ background: s.color }} aria-hidden />
+      <StoreLogo slug={s.slug} size={40} />
       <div className="min-w-0 flex-1">
         <p className="flex flex-wrap items-center gap-x-2 text-sm font-bold">
-          <Link href={`/stores/${s.slug}`} className="hover:underline" style={{ color: s.color }}>{s.name}</Link>
+          <Link href={`/stores/${s.slug}`} className="hover:underline">{s.name}</Link>
           {first && <span className="rounded-full bg-save px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-white">Cheapest</span>}
           {!o.in_stock && <span className="text-xs font-semibold text-muted">Out of stock</span>}
         </p>

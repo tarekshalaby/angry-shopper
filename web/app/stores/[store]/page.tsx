@@ -2,7 +2,7 @@ import type { Metadata } from 'next'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { Container, Shelf } from '@/components/Layout'
-import { StoreDot } from '@/components/StoreBadge'
+import { StoreLogo } from '@/components/StoreBadge'
 import { aisleLook } from '@/lib/aisles'
 import { dealShelf, getOverview, getStoreStats } from '@/lib/catalog'
 import { count, pct } from '@/lib/format'
@@ -49,15 +49,17 @@ export default async function StorePage({ params }: Props) {
               <Link
                 key={o.slug}
                 href={`/stores/${o.slug}`}
-                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold ${o.slug === slug ? 'text-white' : 'bg-card ring-1 ring-line'}`}
-                style={o.slug === slug ? { background: o.color } : { color: o.color }}
+                className={`inline-flex items-center gap-1.5 rounded-full py-1 pl-1 pr-3 text-xs font-bold ${o.slug === slug ? 'bg-ink text-white' : 'bg-card text-ink ring-1 ring-line hover:ring-ink/30'}`}
               >
-                {o.slug !== slug && <StoreDot slug={o.slug} size={7} />}
+                <StoreLogo slug={o.slug} size={20} />
                 {o.name}
               </Link>
             ))}
           </div>
-          <h1 className="mt-5 font-display text-4xl font-extrabold tracking-tight sm:text-6xl" style={{ color: s.color }}>{s.name}</h1>
+          <h1 className="mt-5 flex items-center gap-3 font-display text-4xl font-extrabold tracking-tight sm:gap-4 sm:text-6xl">
+            <StoreLogo slug={s.slug} size={56} className="sm:h-[72px]! sm:w-[72px]!" />
+            {s.name}
+          </h1>
           <p className="mt-2 max-w-xl text-sm text-ink-2 sm:text-base">{s.blurb}</p>
           {st && (
             <dl className="mt-6 grid max-w-3xl grid-cols-2 gap-2 sm:grid-cols-4">

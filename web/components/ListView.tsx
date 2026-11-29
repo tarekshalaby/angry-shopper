@@ -9,7 +9,7 @@ import { clearList, replaceList, setQty, useList, removeFromList, type ListEntry
 import { STORES, store, type StoreSlug } from '@/lib/stores'
 import { MinusIcon, PlusIcon, TrashIcon, WhatsAppIcon } from './icons'
 import { ProductImage } from './ProductImage'
-import { StoreDot } from './StoreBadge'
+import { StoreLogo } from './StoreBadge'
 
 type ApiItem = {
   num: number
@@ -129,11 +129,11 @@ export function ListView() {
                   {best ? (
                     <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
                       <span className="flex items-center gap-1 font-bold">
-                        <StoreDot slug={best.vendor} /> {store(best.vendor).name} {price(best.price)}
+                        <StoreLogo slug={best.vendor} size={16} /> {store(best.vendor).name} {price(best.price)}
                       </span>
                       {offers.slice(1, 4).map(o => (
                         <span key={o.vendor} className="flex items-center gap-1 text-muted tabular">
-                          <StoreDot slug={o.vendor} size={6} /> {price(o.price)}
+                          <StoreLogo slug={o.vendor} size={14} /> {price(o.price)}
                         </span>
                       ))}
                     </p>
@@ -184,7 +184,7 @@ export function ListView() {
                 <ul className="mt-3 space-y-1.5">
                   {plan.split.map(([vendor, g]) => (
                     <li key={vendor} className="flex items-center justify-between text-sm">
-                      <span className="flex items-center gap-2 font-semibold"><StoreDot slug={vendor} size={9} /> {store(vendor).name}</span>
+                      <span className="flex items-center gap-2 font-semibold"><StoreLogo slug={vendor} size={20} /> {store(vendor).name}</span>
                       <span className="text-muted tabular">{g.lines.length} {g.lines.length === 1 ? 'item' : 'items'} · EGP {price(Math.round(g.total * 100) / 100)}</span>
                     </li>
                   ))}
@@ -201,7 +201,7 @@ export function ListView() {
                       <li key={s.store.slug}>
                         <div className="flex items-center justify-between gap-2 text-sm">
                           <span className="flex min-w-0 items-center gap-2 font-semibold">
-                            <StoreDot slug={s.store.slug} size={9} />
+                            <StoreLogo slug={s.store.slug} size={20} />
                             <span className="truncate">{s.store.name}</span>
                             {i === 0 && <span className="shrink-0 rounded-full bg-ink px-2 py-0.5 text-[10px] font-extrabold uppercase text-white">Best</span>}
                           </span>
@@ -224,7 +224,7 @@ export function ListView() {
                 <ul className="mt-3 space-y-1 border-t border-dashed border-line pt-3">
                   {plan.perStore.filter(s => s.missing).map(s => (
                     <li key={s.store.slug} className="flex items-center justify-between text-xs text-muted">
-                      <span className="flex items-center gap-2"><StoreDot slug={s.store.slug} size={7} /> {s.store.name}</span>
+                      <span className="flex items-center gap-2"><StoreLogo slug={s.store.slug} size={16} /> {s.store.name}</span>
                       <span>missing {s.missing} of {plan.priced}</span>
                     </li>
                   ))}

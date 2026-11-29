@@ -2,6 +2,7 @@
 
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { store } from '@/lib/stores'
+import { StoreLogo } from './StoreBadge'
 
 export type Series = { vendor: string; points: { day: string; price: number }[] }
 
@@ -17,6 +18,7 @@ export function PriceChart({ series, days }: { series: Series[]; days: string[] 
   })
 
   return (
+    <div>
     <div className="h-56 w-full">
       <ResponsiveContainer width="100%" height="100%">
         <LineChart data={data} margin={{ top: 8, right: 8, left: -8, bottom: 0 }}>
@@ -55,6 +57,16 @@ export function PriceChart({ series, days }: { series: Series[]; days: string[] 
           ))}
         </LineChart>
       </ResponsiveContainer>
+    </div>
+    <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1.5 text-xs font-semibold text-ink-2">
+      {series.map(s => (
+        <li key={s.vendor} className="flex items-center gap-1.5">
+          <span className="h-[3px] w-4 rounded-full" style={{ background: store(s.vendor).color }} aria-hidden />
+          <StoreLogo slug={s.vendor} size={16} />
+          {store(s.vendor).name}
+        </li>
+      ))}
+    </ul>
     </div>
   )
 }

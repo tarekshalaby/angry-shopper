@@ -5,6 +5,7 @@ import { LogoMark } from '@/components/Logo'
 import { getOverview } from '@/lib/catalog'
 import { checked, count } from '@/lib/format'
 import { STORES } from '@/lib/stores'
+import { StoreLogo } from '@/components/StoreBadge'
 
 export const dynamic = 'force-dynamic'
 
@@ -66,8 +67,9 @@ export default async function AboutPage() {
       <h2 className="mt-10 font-display text-2xl font-extrabold">The stores</h2>
       <ul className="mt-3 space-y-2">
         {STORES.map(s => (
-          <li key={s.slug} className="flex items-baseline gap-2 text-sm">
-            <Link href={`/stores/${s.slug}`} className="font-bold hover:underline" style={{ color: s.color }}>{s.name}</Link>
+          <li key={s.slug} className="flex items-center gap-2 text-sm">
+            <StoreLogo slug={s.slug} size={24} />
+            <Link href={`/stores/${s.slug}`} className="shrink-0 font-bold hover:underline">{s.name}</Link>
             <span className="text-muted">{s.blurb}</span>
           </li>
         ))}

@@ -2,9 +2,9 @@ import Link from 'next/link'
 import { aisleLook } from '@/lib/aisles'
 import { count, pct } from '@/lib/format'
 import type { Aisle, StoreStat } from '@/lib/item'
-import { STORES, store, type StoreSlug } from '@/lib/stores'
+import { STORES, type StoreSlug } from '@/lib/stores'
 import { ArrowRightIcon } from './icons'
-import { StoreDot } from './StoreBadge'
+import { StoreLogo } from './StoreBadge'
 
 export function AisleGrid({ aisles, compact = false }: { aisles: Aisle[]; compact?: boolean }) {
   return (
@@ -45,7 +45,7 @@ export function StoreRanking({ stats, limit }: { stats: Record<StoreSlug, StoreS
             <div className="flex items-baseline justify-between gap-3 text-sm">
               <span className="flex items-center gap-2 font-bold">
                 <span className="w-4 text-faint tabular">{i + 1}</span>
-                <StoreDot slug={s.slug} size={10} />
+                <StoreLogo slug={s.slug} size={22} />
                 <span className="group-hover:underline">{s.name}</span>
               </span>
               <span className="text-muted tabular">
@@ -110,14 +110,11 @@ export function StoreLogoRow({ active }: { active?: StoreSlug }) {
         <Link
           key={s.slug}
           href={`/stores/${s.slug}`}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition hover:brightness-95"
-          style={{
-            background: active === s.slug ? s.color : store(s.slug).tint,
-            color: active === s.slug ? '#fff' : s.color,
-            borderColor: 'transparent',
-          }}
+          className={`inline-flex shrink-0 items-center gap-1.5 rounded-full py-1 pl-1 pr-3 text-xs font-bold transition ${
+            active === s.slug ? 'bg-ink text-white' : 'bg-card text-ink ring-1 ring-line hover:ring-ink/30'
+          }`}
         >
-          <StoreDot slug={s.slug} size={7} />
+          <StoreLogo slug={s.slug} size={20} />
           {s.name}
         </Link>
       ))}

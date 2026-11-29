@@ -1,7 +1,7 @@
 import Link from 'next/link'
 import { count } from '@/lib/format'
 import { STORES, type StoreSlug } from '@/lib/stores'
-import { StoreDot } from './StoreBadge'
+import { StoreLogo } from './StoreBadge'
 import { SortSelect } from './SortSelect'
 import type { Sort } from '@/lib/item'
 
@@ -44,7 +44,7 @@ export function StoreChips({ path, params, active }: { path: string; params: Par
       <Chip href={withParams(path, params, { store: undefined, n: undefined })} active={!active}>All stores</Chip>
       {STORES.map(s => (
         <Chip key={s.slug} href={withParams(path, params, { store: s.slug, n: undefined })} active={active === s.slug}>
-          <StoreDot slug={s.slug} size={8} />
+          <StoreLogo slug={s.slug} size={18} className="-ml-1" />
           {s.name}
         </Chip>
       ))}

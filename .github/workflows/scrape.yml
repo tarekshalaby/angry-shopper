@@ -30,9 +30,11 @@ jobs:
         run: |
           python scraper/magento.py & magento=$!
           python scraper/metro.py & metro=$!
+          python scraper/talabat.py & talabat=$!
           status=0
           wait $magento || status=1
           wait $metro || status=1
+          wait $talabat || status=1
           exit $status
 
       - name: Build catalog (classify, link stores, deals, stats)

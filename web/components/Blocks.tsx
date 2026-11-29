@@ -86,7 +86,7 @@ export function StoreRankingCard({ stats }: { stats: Record<StoreSlug, StoreStat
 
 export function HowItWorks() {
   const steps = [
-    { emoji: '🌅', title: 'Every morning', body: 'We read the prices of 45,000+ listings on five supermarkets’ websites.' },
+    { emoji: '🌅', title: 'Every morning', body: 'We read the prices of 55,000+ listings from six Cairo grocery stores.' },
     { emoji: '🔗', title: 'Matched by barcode', body: 'The same product at different stores is lined up, so you compare like with like.' },
     { emoji: '💸', title: 'You save', body: 'See where each item is cheapest, what just dropped, and which store wins your list.' },
   ]

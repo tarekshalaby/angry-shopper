@@ -89,7 +89,7 @@ EXCLUDED = _rx(
     "electronic", "toy", "home & garden", "home, kitchen", "kitchen, dining", "icon\\b",
     "stationar", "grills", "weber", "car accessor", "furniture$", "beach basics", "inflatable",
     "cooking tools", "tableware$", "appliance", "mobile", "garden", "textile", "homeware",
-    "home decor", "christmas decoration",
+    "home decor", "christmas decoration", "tobacco", "stationer", "games?$",
 )
 
 # Store top-level category → candidate aisles, most likely first.
@@ -109,12 +109,12 @@ TOP_CATEGORY: list[tuple[re.Pattern[str], list[str]]] = [
      ["snacks", "breakfast"]),
     (_rx("breakfast", "spreads?\\b"), ["breakfast"]),
     (_rx("cupboard", "pantry", "commodit", "canned", "home bake", "spice", "grocery", "rice",
-         "pasta", "oil", "herbs"),
+         "pasta", "oil", "herbs", "condiment", "cooking & baking"),
      ["pantry", "breakfast", "snacks", "coffee-tea"]),
     (_rx("cleaning", "household", "laundry", "disposable", "paper", "tissue", "home & fabric"),
      ["household"]),
     (_rx("health &", "health and", "health care", "beauty", "personal care", "ladies",
-         "cosmetic", "fragrance", "pharmacy"), ["beauty"]),
+         "cosmetic", "fragrance", "pharma"), ["beauty"]),
     (_rx("sweeteners?"), ["pantry"]),
 ]
 

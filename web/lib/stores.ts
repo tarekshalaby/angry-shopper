@@ -1,4 +1,4 @@
-export type StoreSlug = 'gourmet' | 'hyperone' | 'seoudi' | 'spinneys' | 'metro'
+export type StoreSlug = 'gourmet' | 'hyperone' | 'seoudi' | 'spinneys' | 'metro' | 'talabat'
 
 export type Store = {
   slug: StoreSlug
@@ -22,7 +22,7 @@ export const STORES: Store[] = [
     slug: 'seoudi', name: 'Seoudi', short: 'SE', color: '#00572d', tint: '#ecfdf3',
     logo: '/stores/seoudi.png',
     site: 'seoudisupermarket.com',
-    blurb: 'Cairo supermarket chain with the biggest online catalogue of the five.',
+    blurb: 'Cairo supermarket chain with one of the biggest online catalogues.',
   },
   {
     slug: 'spinneys', name: 'Spinneys', short: 'SP', color: '#c08a00', tint: '#fefce8',
@@ -41,6 +41,12 @@ export const STORES: Store[] = [
     logo: '/stores/gourmet.png',
     site: 'gourmetegypt.com',
     blurb: 'Premium grocer with in-house bakery, deli and imported specialities.',
+  },
+  {
+    slug: 'talabat', name: 'Talabat Mart', short: 'TM', color: '#f55905', tint: '#fff4ed',
+    logo: '/stores/talabat.png',
+    site: 'talabat.com',
+    blurb: 'Talabat’s own delivery-only grocery. Prices from its Dokki (El Galaa Square) branch.',
   },
 ]
 

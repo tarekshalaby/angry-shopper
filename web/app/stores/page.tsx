@@ -41,7 +41,7 @@ export default async function StoresPage() {
         <div className="mt-5"><StoreRanking stats={stats} /></div>
       </section>
 
-      <section className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+      <section className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {ranked.map(s => {
           const st = stats[s.slug]
           return (

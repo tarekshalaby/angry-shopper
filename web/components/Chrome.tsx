@@ -33,7 +33,7 @@ export function Footer() {
         <div>
           <Logo />
           <p className="mt-3 max-w-xs text-muted">
-            Grocery prices from five Cairo supermarkets, checked every morning, so you stop overpaying.
+            Grocery prices from six Cairo stores, checked every morning, so you stop overpaying.
           </p>
         </div>
         <div>

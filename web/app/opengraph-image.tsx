@@ -30,7 +30,7 @@ export default function OpengraphImage() {
             Stop overpaying for groceries in Cairo.
           </span>
           <span style={{ fontSize: 30, color: '#3d3832', marginTop: 20 }}>
-            45,000 prices from five supermarkets, compared every morning.
+            55,000 prices from six Cairo grocery stores, compared every morning.
           </span>
         </div>
         <div style={{ display: 'flex', gap: 14 }}>

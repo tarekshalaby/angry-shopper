@@ -39,7 +39,8 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
   capturing the app's traffic; don't call its origin `api.breadfast.com` directly.
 - oscarstores.com's certificate expired (Sep 2026); don't scrape it with certificate checks off. Its app
   ignores the iPhone proxy (Flutter), so it was captured with mitmproxy's WireGuard mode. Oscar photos are
-  plain HTTP, so the site shows them through `/api/oscar-img/[file]` (`web/lib/images.ts`).
+  plain HTTP, so the site shows them through `/api/oscar-img/[file]` (`web/lib/images.ts`), which fetches
+  `http://www.oscarstores.com/Content/Products/…` (Workers can't fetch a bare IP).
 
 ---
 

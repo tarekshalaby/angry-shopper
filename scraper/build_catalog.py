@@ -85,6 +85,7 @@ class Item:
     first_word: str = field(init=False)
     aisle: str | None = None
     shelf: str | None = None
+    stored_attrs: tuple[Any, ...] | None = None  # what the products row holds now
 
     def __post_init__(self) -> None:
         self.size = parse_size(self.title)
@@ -108,7 +109,8 @@ def load_items(db: Client, vendors: dict[str, str]) -> list[Item]:
     rows = fetch_all(
         db, "products",
         "id,num,vendor_id,sku,barcode,title,brand,category,subcategory,url,image_url,"
-        "price,original_price,in_stock,first_seen_at,last_seen_at",
+        "price,original_price,in_stock,first_seen_at,last_seen_at,"
+        "aisle,shelf,size_qty,size_unit,pack_count,group_id",
         delisted_at=("is_", "null"),
     )
     items = []
@@ -121,8 +123,16 @@ def load_items(db: Client, vendors: dict[str, str]) -> list[Item]:
             subcategory=r["subcategory"], url=r["url"], image_url=r["image_url"],
             price=float(r["price"]), original_price=float(r["original_price"] or r["price"]),
             in_stock=r["in_stock"], first_seen_at=r["first_seen_at"], last_seen_at=r["last_seen_at"],
+            stored_attrs=attr_key(r["aisle"], r["shelf"], r["size_qty"], r["size_unit"],
+                                  r["pack_count"], r["group_id"]),
         ))
     return items
+
+
+def attr_key(aisle: str | None, shelf: str | None, qty: Any, unit: str | None, pack: Any,
+             group_id: str | None) -> tuple[Any, ...]:
+    """Comparable form of the derived columns build_catalog writes back to products."""
+    return (aisle, shelf, None if qty is None else round(float(qty), 3), unit, int(pack or 1), group_id)
 
 
 def load_changes(db: Client) -> dict[str, list[tuple[str, float]]]:
@@ -506,17 +516,21 @@ def main() -> int:
         return 0
 
     group_of = {m.id: min(g, key=lambda x: x.num).id for g in groups for m in g}
+    # Only products whose aisle, size or group changed: an UPDATE rewrites the row even
+    # when nothing differs, and 65k of those a run eats the free tier's disk budget.
     attrs = [
         {"id": it.id, "aisle": it.aisle, "shelf": it.shelf, "size_qty": it.size.qty,
          "size_unit": it.size.unit, "pack_count": it.size.pack, "group_id": group_of[it.id]}
         for it in items
+        if it.stored_attrs != attr_key(it.aisle, it.shelf, it.size.qty, it.size.unit,
+                                       it.size.pack, group_of[it.id])
     ]
     for start in range(0, len(attrs), ATTR_BATCH):
         split_on_timeout(
             lambda batch: [db.rpc("set_product_attrs", {"rows": batch}).execute()],
             attrs[start:start + ATTR_BATCH],
         )
-    log.info("Updated attributes for %d products", len(attrs))
+    log.info("Updated attributes for %d of %d products", len(attrs), len(items))
 
     # Only rewrite catalog rows whose content changed; drop rows for items that are gone.
     for r in rows:

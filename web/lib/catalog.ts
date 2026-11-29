@@ -1,5 +1,6 @@
 import 'server-only'
 import { cache } from 'react'
+import { memo } from './memo'
 import { db } from './supabase'
 import type { StoreSlug } from './stores'
 import type { Aisle, Deal, Filters, Item, Overview, Sort, StoreStat } from './item'
@@ -12,17 +13,19 @@ const COLUMNS =
 
 // ── Site-wide data ────────────────────────────────────────────────────────────
 
-export const getOverview = cache(async (): Promise<Overview> => {
+const MIN = 60_000
+
+export const getOverview = cache(memo('overview', 30 * MIN, async (): Promise<Overview> => {
   const { data, error } = await db.from('site_stats').select('value').eq('key', 'overview').single()
   if (error) throw error
   return data.value as Overview
-})
+}))
 
-export const getStoreStats = cache(async (): Promise<Record<StoreSlug, StoreStat>> => {
+export const getStoreStats = cache(memo('stores', 30 * MIN, async (): Promise<Record<StoreSlug, StoreStat>> => {
   const { data, error } = await db.from('site_stats').select('value').eq('key', 'stores').single()
   if (error) throw error
   return data.value as Record<StoreSlug, StoreStat>
-})
+}))
 
 export async function getAisle(slug: string): Promise<Aisle | undefined> {
   return (await getOverview()).taxonomy.find(a => a.slug === slug)
@@ -30,7 +33,7 @@ export async function getAisle(slug: string): Promise<Aisle | undefined> {
 
 // ── Listing ───────────────────────────────────────────────────────────────────
 
-export async function listItems(f: Filters): Promise<{ items: Item[]; total: number }> {
+export const listItems = memo('list', 10 * MIN, async (f: Filters): Promise<{ items: Item[]; total: number }> => {
   const limit = f.limit ?? 36
   const offset = f.offset ?? 0
   let q = db.from('catalog').select(COLUMNS, { count: 'exact' })
@@ -73,7 +76,7 @@ export async function listItems(f: Filters): Promise<{ items: Item[]; total: num
   const { data, count, error } = await q
   if (error) throw error
   return { items: (data ?? []) as unknown as Item[], total: count ?? 0 }
-}
+})
 
 export function defaultSort(deal?: Deal): Sort {
   return deal ? 'best' : 'recommended'
@@ -108,14 +111,14 @@ export async function dealShelf(deal: Deal, take = 12, store?: StoreSlug): Promi
 // ── Single item ───────────────────────────────────────────────────────────────
 
 /** Resolve any product number (anchor or member) to its catalog item. */
-export async function getItem(num: number): Promise<Item | null> {
+export const getItem = memo('item', 10 * MIN, async (num: number): Promise<Item | null> => {
   const { data } = await db.from('catalog').select(COLUMNS).eq('num', num).maybeSingle()
   if (data) return data as unknown as Item
   const { data: product } = await db.from('products').select('group_id').eq('num', num).maybeSingle()
   if (!product?.group_id) return null
   const { data: grouped } = await db.from('catalog').select(COLUMNS).eq('key', product.group_id).maybeSingle()
   return (grouped as unknown as Item) ?? null
-}
+})
 
 export async function getItemsByNums(nums: number[]): Promise<Item[]> {
   if (!nums.length) return []

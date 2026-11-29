@@ -51,9 +51,15 @@ scraper/build_catalog.py  → classify, link stores, deals, stats → `catalog` 
 - Deals: `gap_score` (cheaper elsewhere), `sale_score` (store promo, weighed items with
   40%+ "discounts" ignored), `drop_score` (our own 7-day history). Non-food weighted 0.6.
 
-**Price storage rule:** `products` holds the current price (updated in place every run).
-A `price_history` row is written only when a product is new or its price changed.
-This keeps the DB well under the 0.5 GB free limit — the old "insert every run" design hit 2 GB.
+**Write only what changed** — the Supabase free tier (Nano) has a small disk-I/O budget, and
+rewriting all 57k products + 35k catalog rows a few times exhausted it (queries then time out
+for hours). So:
+- `products` rows are only written when new or changed; products a store stops listing get
+  `delisted_at` (skipped if a scrape saw < 90% of the listed products).
+- `price_history` gets a row only for new products or price changes.
+- `catalog` rows carry `content_hash`; only changed rows are upserted, vanished keys deleted.
+- All reads use keyset pagination (`fetch_all` in store_db.py); writes split in half and
+  retry on statement timeouts. Avoid ad-hoc full rebuilds in a loop.
 
 ## Database
 

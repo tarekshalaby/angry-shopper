@@ -248,6 +248,11 @@ async def fetch_store(store: Store) -> list[dict[str, Any]]:
 
 # ── run ───────────────────────────────────────────────────────────────────────
 
+# One store writes to the database at a time: the shared Supabase client isn't safe to
+# use from several threads at once, and the free-tier database prefers it anyway.
+DB_LOCK = asyncio.Lock()
+
+
 async def run_store(db: Client | None, store: Store, vendor_id: str | None) -> bool:
     label = store.slug.upper()
     run_id = start_run(db, vendor_id) if db and vendor_id else None
@@ -255,7 +260,10 @@ async def run_store(db: Client | None, store: Store, vendor_id: str | None) -> b
         items = await fetch_store(store)
         if not items:
             raise RuntimeError("no products fetched")
-        changes = await asyncio.to_thread(save_products, db, label, vendor_id, items) if run_id else 0
+        changes = 0
+        if run_id:
+            async with DB_LOCK:
+                changes = await asyncio.to_thread(save_products, db, label, vendor_id, items)
         if run_id:
             finish_run(db, run_id, products_seen=len(items), price_changes=changes)
         return True

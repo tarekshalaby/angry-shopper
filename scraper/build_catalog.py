@@ -12,6 +12,8 @@ Usage:
 """
 
 import argparse
+import hashlib
+import json
 import logging
 import math
 import os
@@ -31,7 +33,7 @@ from parse import (
     NOISE, Size, clean_title, jaccard, name_tokens, other_numbers, parse_size,
     sizes_compatible, unit_price,
 )
-from store_db import split_on_timeout
+from store_db import fetch_all, split_on_timeout, with_retries
 from taxonomy import AISLES, STRICT_AISLES, ShelfModel, classify, fallback_rules
 
 load_dotenv()
@@ -44,7 +46,6 @@ logging.basicConfig(
 log = logging.getLogger("catalog")
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
-LISTED_WITHIN = timedelta(days=3)       # products not seen for longer are treated as delisted
 DROP_WINDOW = timedelta(days=7)         # price changes newer than this count as "recent"
 MAX_SALE_PCT = 60                       # larger advertised discounts are treated as data errors
 LOOSE_MAX_SALE_PCT = 40                 # loose/weighed items: "was" is often per kg, price per portion
@@ -103,27 +104,12 @@ def slugify(s: str) -> str:
 
 # ── loading ───────────────────────────────────────────────────────────────────
 
-def paged(db: Client, table: str, columns: str, order: str, **filters: Any) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    start = 0
-    while True:
-        q = db.table(table).select(columns).order(order)
-        for col, val in filters.items():
-            q = q.gte(col, val)
-        batch = q.range(start, start + 999).execute().data
-        rows.extend(batch)
-        if len(batch) < 1000:
-            return rows
-        start += 1000
-
-
 def load_items(db: Client, vendors: dict[str, str]) -> list[Item]:
-    cutoff = (datetime.now(timezone.utc) - LISTED_WITHIN).isoformat()
-    rows = paged(
+    rows = fetch_all(
         db, "products",
         "id,num,vendor_id,sku,barcode,title,brand,category,subcategory,url,image_url,"
         "price,original_price,in_stock,first_seen_at,last_seen_at",
-        "id", last_seen_at=cutoff,
+        delisted_at=("is_", "null"),
     )
     items = []
     for r in rows:
@@ -142,7 +128,7 @@ def load_items(db: Client, vendors: dict[str, str]) -> list[Item]:
 def load_changes(db: Client) -> dict[str, list[tuple[str, float]]]:
     """product_id → [(scraped_at, price), ...] for the last 90 days, oldest first."""
     since = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat()
-    rows = paged(db, "price_history", "product_id,price,scraped_at", "id", scraped_at=since)
+    rows = fetch_all(db, "price_history", "id,product_id,price,scraped_at", scraped_at=("gte", since))
     out: dict[str, list[tuple[str, float]]] = defaultdict(list)
     for r in rows:
         out[r["product_id"]].append((r["scraped_at"], float(r["price"])))
@@ -450,6 +436,14 @@ def store_stats(rows: list[dict[str, Any]], vendors: list[str]) -> dict[str, Any
     return stats
 
 
+def last_scrape(db: Client) -> str | None:
+    rows = (
+        db.table("scrape_runs").select("finished_at").eq("status", "done")
+        .order("finished_at", desc=True).limit(1).execute().data
+    )
+    return rows[0]["finished_at"] if rows else None
+
+
 # ── main ──────────────────────────────────────────────────────────────────────
 
 def main() -> int:
@@ -490,7 +484,7 @@ def main() -> int:
         "on_sale": sum(1 for r in rows if r["sale_pct"] >= 10),
         "drops": sum(1 for r in rows if r["drop_pct"] > 0),
         "rises": sum(1 for r in rows if r["rise_pct"] > 0),
-        "checked_at": max(i.last_seen_at for i in items),
+        "checked_at": last_scrape(db) or built_at,
         "built_at": built_at,
         "taxonomy": [
             {
@@ -524,13 +518,24 @@ def main() -> int:
         )
     log.info("Updated attributes for %d products", len(attrs))
 
-    for start in range(0, len(rows), BATCH):
+    # Only rewrite catalog rows whose content changed; drop rows for items that are gone.
+    for r in rows:
+        content = {k: v for k, v in r.items() if k != "built_at"}
+        r["content_hash"] = hashlib.sha1(json.dumps(content, sort_keys=True, default=str).encode()).hexdigest()
+    existing = {r["key"]: r["content_hash"] for r in fetch_all(db, "catalog", "key,content_hash", key="key")}
+    changed = [r for r in rows if existing.get(r["key"]) != r["content_hash"]]
+    for start in range(0, len(changed), BATCH):
         split_on_timeout(
             lambda batch: [db.table("catalog").upsert(batch, on_conflict="key").execute()],
-            rows[start:start + BATCH],
+            changed[start:start + BATCH],
         )
-    db.table("catalog").delete().lt("built_at", built_at).execute()
-    log.info("Wrote %d catalog rows", len(rows))
+    keep = {r["key"] for r in rows}
+    stale = [k for k in existing if k not in keep]
+    for start in range(0, len(stale), 150):
+        chunk = stale[start:start + 150]
+        with_retries(lambda: db.table("catalog").delete().in_("key", chunk).execute())
+    log.info("Catalog: %d rows written, %d removed, %d unchanged",
+             len(changed), len(stale), len(rows) - len(changed))
 
     db.table("site_stats").upsert([
         {"key": "overview", "value": overview, "updated_at": built_at},

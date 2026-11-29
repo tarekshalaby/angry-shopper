@@ -1,9 +1,11 @@
 """Shared persistence for all store scrapers: upsert current state, log price changes."""
 
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+import httpx
 from postgrest.exceptions import APIError
 from supabase import Client
 
@@ -17,19 +19,52 @@ def utcnow() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def load_existing(db: Client, vendor_id: str) -> dict[str, dict[str, Any]]:
-    existing: dict[str, dict[str, Any]] = {}
-    start = 0
+def fetch_all(db: Client, table: str, columns: str, key: str = "id", page: int = 1000,
+              **filters: Any) -> list[dict[str, Any]]:
+    """Read a whole table with keyset pagination (OFFSET gets slow and times out on large tables)."""
+    rows: list[dict[str, Any]] = []
+    last: Any = None
     while True:
-        rows = (
-            db.table("products").select("id,sku,price,original_price")
-            .eq("vendor_id", vendor_id).order("id").range(start, start + 999).execute().data
-        )
-        for r in rows:
-            existing[r["sku"]] = r
-        if len(rows) < 1000:
-            return existing
-        start += 1000
+        q = db.table(table).select(columns).order(key).limit(page)
+        for col, (op, val) in filters.items():
+            q = getattr(q, op)(col, val)
+        if last is not None:
+            q = q.gt(key, last)
+        batch = with_retries(lambda: q.execute().data)
+        rows.extend(batch)
+        if len(batch) < page:
+            return rows
+        last = batch[-1][key]
+
+
+def with_retries(call: Callable[[], Any], attempts: int = 4) -> Any:
+    """Retry transient network errors and statement timeouts with backoff."""
+    for attempt in range(1, attempts + 1):
+        try:
+            return call()
+        except (httpx.HTTPError, APIError) as e:
+            if isinstance(e, APIError) and e.code != "57014":
+                raise
+            if attempt == attempts:
+                raise
+            log.warning("Database call failed (%s), retry %d/%d", e, attempt, attempts - 1)
+            time.sleep(3 * attempt)
+    raise AssertionError("unreachable")
+
+
+# Fields that, when they change, mean a product row has to be rewritten.
+COMPARE_FIELDS = ("title", "barcode", "brand", "category", "subcategory", "url", "image_url",
+                  "price", "original_price", "in_stock")
+# Only mark products delisted if the scrape saw most of what was listed before;
+# a partial scrape (site errors) must not wipe out a store's catalogue.
+MIN_SEEN_RATIO = 0.9
+ID_CHUNK = 150
+
+
+def load_existing(db: Client, vendor_id: str) -> dict[str, dict[str, Any]]:
+    rows = fetch_all(db, "products", "id,sku,delisted_at," + ",".join(COMPARE_FIELDS),
+                     vendor_id=("eq", vendor_id))
+    return {r["sku"]: r for r in rows}
 
 
 def price_changed(old: dict[str, Any] | None, new: dict[str, Any]) -> bool:
@@ -41,11 +76,24 @@ def price_changed(old: dict[str, Any] | None, new: dict[str, Any]) -> bool:
     )
 
 
+def differs(old: dict[str, Any], new: dict[str, Any]) -> bool:
+    for f in COMPARE_FIELDS:
+        if f not in new:
+            continue
+        a, b = old.get(f), new.get(f)
+        if f in ("price", "original_price"):
+            if a is None or b is None or abs(float(a) - float(b)) > 0.001:
+                return True
+        elif a != b:
+            return True
+    return False
+
+
 def split_on_timeout(write: Callable[[list[dict[str, Any]]], list[Any]],
                      rows: list[dict[str, Any]]) -> list[Any]:
     """Run a batch write; on a statement timeout (free-tier compute), split it in half and retry."""
     try:
-        return write(rows)
+        return with_retries(lambda: write(rows), attempts=2)
     except APIError as e:
         if e.code != "57014" or len(rows) <= MIN_BATCH:
             raise
@@ -62,18 +110,24 @@ def upsert_products(db: Client, rows: list[dict[str, Any]]) -> list[dict[str, An
 
 def save_products(db: Client, label: str, vendor_id: str, items: list[dict[str, Any]]) -> int:
     """
-    Upsert products (keyed by vendor_id + sku) and insert a price_history row for
-    every product that is new or whose price changed. Returns the number of changes.
+    Write only what changed: new products, products whose details changed, and products
+    that came back after being delisted. Log a price_history row for every new product or
+    price change, and mark products the store no longer lists. Returns the number of
+    price changes.
 
-    Each item needs: sku, title, price, original_price; optional: barcode, category,
-    url, image_url, in_stock.
+    Each item needs: sku, title, price, original_price; optional: barcode, brand, category,
+    subcategory, url, image_url, in_stock.
     """
     existing = load_existing(db, vendor_id)
     now = utcnow()
-    changed = {i["sku"] for i in items if price_changed(existing.get(i["sku"]), i)}
+    changed_price = {i["sku"] for i in items if price_changed(existing.get(i["sku"]), i)}
+    to_write = [
+        i for i in items
+        if (old := existing.get(i["sku"])) is None or old["delisted_at"] or differs(old, i)
+    ]
 
-    rows = [{**i, "vendor_id": vendor_id, "last_seen_at": now} for i in items]
-    sku_to_id: dict[str, str] = {}
+    sku_to_id = {sku: r["id"] for sku, r in existing.items()}
+    rows = [{**i, "vendor_id": vendor_id, "last_seen_at": now, "delisted_at": None} for i in to_write]
     for start in range(0, len(rows), DB_BATCH):
         for r in upsert_products(db, rows[start:start + DB_BATCH]):
             sku_to_id[r["sku"]] = r["id"]
@@ -86,13 +140,25 @@ def save_products(db: Client, label: str, vendor_id: str, items: list[dict[str, 
             "original_price": i["original_price"],
             "scraped_at": now,
         }
-        for i in items if i["sku"] in changed and i["sku"] in sku_to_id
+        for i in items if i["sku"] in changed_price and i["sku"] in sku_to_id
     ]
     for start in range(0, len(history), DB_BATCH):
-        db.table("price_history").insert(history[start:start + DB_BATCH]).execute()
+        batch = history[start:start + DB_BATCH]
+        with_retries(lambda: db.table("price_history").insert(batch).execute())
 
-    log.info("[%s] saved %d products, %d price changes (%d new)",
-             label, len(rows), len(history), len(set(sku_to_id) - set(existing)))
+    seen = {i["sku"] for i in items}
+    listed = [r for r in existing.values() if not r["delisted_at"]]
+    gone = [r["id"] for r in listed if r["sku"] not in seen]
+    if gone and len(seen) < MIN_SEEN_RATIO * len(listed):
+        log.warning("[%s] only saw %d of %d listed products; not delisting anything",
+                    label, len(seen), len(listed))
+        gone = []
+    for start in range(0, len(gone), ID_CHUNK):
+        chunk = gone[start:start + ID_CHUNK]
+        with_retries(lambda: db.table("products").update({"delisted_at": now}).in_("id", chunk).execute())
+
+    log.info("[%s] %d products: %d written, %d price changes (%d new), %d delisted",
+             label, len(items), len(rows), len(history), len(set(seen) - set(existing)), len(gone))
     return len(history)
 
 

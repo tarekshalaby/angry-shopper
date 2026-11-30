@@ -183,7 +183,9 @@ export default async function ProductPage({ params }: Props) {
           <section className="mt-6">
             <h2 className="font-display text-xl font-extrabold tracking-tight">Where to buy</h2>
             <p className="text-sm text-muted">
-              {multi ? `Sold at ${live.length} of the ${STORES.length} stores we check.` : 'Only one of the stores we check sells this right now.'}
+              {area && availableHere
+                  ? multi ? `${live.length} stores deliver this to ${area.name}.` : `Only one store delivers this to ${area.name} right now.`
+                  : multi ? `Sold at ${live.length} of the ${STORES.length} stores we check.` : 'Only one of the stores we check sells this right now.'}
             </p>
             <ul className="mt-3 space-y-2">
               {live.map(o => <OfferRow key={o.vendor} offer={o} best={best} first={multi && o.price <= best.price + 0.001} />)}

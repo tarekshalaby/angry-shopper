@@ -1,0 +1,426 @@
+[
+ {
+  "slug": "dokki",
+  "name": "Dokki",
+  "name_ar": "الدقي",
+  "zone": "giza",
+  "lat": 30.0389,
+  "lon": 31.2126
+ },
+ {
+  "slug": "mohandeseen",
+  "name": "Mohandeseen",
+  "name_ar": "المهندسين",
+  "zone": "giza",
+  "lat": 30.0584,
+  "lon": 31.202
+ },
+ {
+  "slug": "agouza",
+  "name": "Agouza",
+  "name_ar": "العجوزة",
+  "zone": "giza",
+  "lat": 30.0549,
+  "lon": 31.2127
+ },
+ {
+  "slug": "imbaba",
+  "name": "Imbaba",
+  "name_ar": "إمبابة",
+  "zone": "giza",
+  "lat": 30.0885,
+  "lon": 31.2159
+ },
+ {
+  "slug": "kit-kat",
+  "name": "Kit Kat",
+  "name_ar": "الكيت كات",
+  "zone": "giza",
+  "lat": 30.0666,
+  "lon": 31.2137
+ },
+ {
+  "slug": "manial",
+  "name": "Manial",
+  "name_ar": "المنيل",
+  "zone": "central",
+  "lat": 30.0274,
+  "lon": 31.2291
+ },
+ {
+  "slug": "giza",
+  "name": "Giza Square",
+  "name_ar": "ميدان الجيزة",
+  "zone": "giza",
+  "lat": 30.0155,
+  "lon": 31.2122
+ },
+ {
+  "slug": "haram",
+  "name": "Haram",
+  "name_ar": "الهرم",
+  "zone": "giza",
+  "lat": 29.993,
+  "lon": 31.161
+ },
+ {
+  "slug": "faisal",
+  "name": "Faisal",
+  "name_ar": "فيصل",
+  "zone": "giza",
+  "lat": 30.001,
+  "lon": 31.185
+ },
+ {
+  "slug": "hadayek-al-ahram",
+  "name": "Hadayek al-Ahram",
+  "name_ar": "حدائق الأهرام",
+  "zone": "west",
+  "lat": 29.979,
+  "lon": 31.099
+ },
+ {
+  "slug": "sheikh-zayed",
+  "name": "Sheikh Zayed",
+  "name_ar": "الشيخ زايد",
+  "zone": "west",
+  "lat": 30.0483,
+  "lon": 30.9832
+ },
+ {
+  "slug": "6th-of-october",
+  "name": "6th of October",
+  "name_ar": "السادس من أكتوبر",
+  "zone": "west",
+  "lat": 29.9723,
+  "lon": 30.9409
+ },
+ {
+  "slug": "hadayek-october",
+  "name": "Hadayek October",
+  "name_ar": "حدائق أكتوبر",
+  "zone": "west",
+  "lat": 29.91,
+  "lon": 30.905
+ },
+ {
+  "slug": "abu-rawash",
+  "name": "Smart Village & Abu Rawash",
+  "name_ar": "القرية الذكية وأبو رواش",
+  "zone": "west",
+  "lat": 30.0719,
+  "lon": 31.0185
+ },
+ {
+  "slug": "dreamland",
+  "name": "Dreamland",
+  "name_ar": "دريم لاند",
+  "zone": "west",
+  "lat": 29.9692,
+  "lon": 31.044
+ },
+ {
+  "slug": "mansoureya",
+  "name": "Mansoureya",
+  "name_ar": "المنصورية",
+  "zone": "west",
+  "lat": 30.0625,
+  "lon": 31.0996
+ },
+ {
+  "slug": "zamalek",
+  "name": "Zamalek",
+  "name_ar": "الزمالك",
+  "zone": "central",
+  "lat": 30.063,
+  "lon": 31.2196
+ },
+ {
+  "slug": "downtown",
+  "name": "Downtown",
+  "name_ar": "وسط البلد",
+  "zone": "central",
+  "lat": 30.0484,
+  "lon": 31.2386
+ },
+ {
+  "slug": "garden-city",
+  "name": "Garden City",
+  "name_ar": "جاردن سيتي",
+  "zone": "central",
+  "lat": 30.0348,
+  "lon": 31.2315
+ },
+ {
+  "slug": "abdeen",
+  "name": "Abdeen",
+  "name_ar": "عابدين",
+  "zone": "central",
+  "lat": 30.0437,
+  "lon": 31.2456
+ },
+ {
+  "slug": "sayeda-zeinab",
+  "name": "Sayeda Zeinab",
+  "name_ar": "السيدة زينب",
+  "zone": "central",
+  "lat": 30.0324,
+  "lon": 31.2416
+ },
+ {
+  "slug": "old-cairo",
+  "name": "Old Cairo",
+  "name_ar": "مصر القديمة",
+  "zone": "central",
+  "lat": 30.0174,
+  "lon": 31.2332
+ },
+ {
+  "slug": "shubra",
+  "name": "Shubra",
+  "name_ar": "شبرا",
+  "zone": "north",
+  "lat": 30.0965,
+  "lon": 31.2467
+ },
+ {
+  "slug": "abbasiya",
+  "name": "Abbasiya",
+  "name_ar": "العباسية",
+  "zone": "north",
+  "lat": 30.0667,
+  "lon": 31.2833
+ },
+ {
+  "slug": "rod-el-farag",
+  "name": "Rod El Farag",
+  "name_ar": "روض الفرج",
+  "zone": "north",
+  "lat": 30.0806,
+  "lon": 31.2454
+ },
+ {
+  "slug": "maadi",
+  "name": "Maadi",
+  "name_ar": "المعادي",
+  "zone": "south",
+  "lat": 29.9603,
+  "lon": 31.2631
+ },
+ {
+  "slug": "degla",
+  "name": "Degla Maadi",
+  "name_ar": "دجلة المعادي",
+  "zone": "south",
+  "lat": 29.9619,
+  "lon": 31.2756
+ },
+ {
+  "slug": "new-maadi",
+  "name": "New Maadi",
+  "name_ar": "المعادي الجديدة",
+  "zone": "south",
+  "lat": 29.969,
+  "lon": 31.284
+ },
+ {
+  "slug": "zahraa-el-maadi",
+  "name": "Zahraa El Maadi",
+  "name_ar": "زهراء المعادي",
+  "zone": "south",
+  "lat": 29.96,
+  "lon": 31.307
+ },
+ {
+  "slug": "mokattam",
+  "name": "Mokattam",
+  "name_ar": "المقطم",
+  "zone": "south",
+  "lat": 30.02,
+  "lon": 31.3
+ },
+ {
+  "slug": "helwan",
+  "name": "Helwan",
+  "name_ar": "حلوان",
+  "zone": "south",
+  "lat": 29.85,
+  "lon": 31.3333
+ },
+ {
+  "slug": "dar-el-salam",
+  "name": "Dar El Salam",
+  "name_ar": "دار السلام",
+  "zone": "south",
+  "lat": 29.9821,
+  "lon": 31.2422
+ },
+ {
+  "slug": "heliopolis",
+  "name": "Heliopolis",
+  "name_ar": "مصر الجديدة",
+  "zone": "east",
+  "lat": 30.097,
+  "lon": 31.333
+ },
+ {
+  "slug": "korba",
+  "name": "Korba",
+  "name_ar": "الكوربة",
+  "zone": "east",
+  "lat": 30.0908,
+  "lon": 31.3241
+ },
+ {
+  "slug": "sheraton",
+  "name": "Sheraton",
+  "name_ar": "شيراتون",
+  "zone": "east",
+  "lat": 30.1076,
+  "lon": 31.4087
+ },
+ {
+  "slug": "nozha",
+  "name": "Nozha",
+  "name_ar": "النزهة",
+  "zone": "east",
+  "lat": 30.1281,
+  "lon": 31.3605
+ },
+ {
+  "slug": "nasr-city",
+  "name": "Nasr City",
+  "name_ar": "مدينة نصر",
+  "zone": "east",
+  "lat": 30.0521,
+  "lon": 31.3422
+ },
+ {
+  "slug": "ain-shams",
+  "name": "Ain Shams",
+  "name_ar": "عين شمس",
+  "zone": "east",
+  "lat": 30.1305,
+  "lon": 31.3167
+ },
+ {
+  "slug": "zaytoun",
+  "name": "Zeitoun",
+  "name_ar": "الزيتون",
+  "zone": "east",
+  "lat": 30.1061,
+  "lon": 31.3108
+ },
+ {
+  "slug": "hadayek-el-kobba",
+  "name": "Hadayek El Kobba",
+  "name_ar": "حدائق القبة",
+  "zone": "east",
+  "lat": 30.087,
+  "lon": 31.281
+ },
+ {
+  "slug": "el-marg",
+  "name": "El Marg",
+  "name_ar": "المرج",
+  "zone": "east",
+  "lat": 30.1371,
+  "lon": 31.3363
+ },
+ {
+  "slug": "salam-city",
+  "name": "El Salam City",
+  "name_ar": "مدينة السلام",
+  "zone": "east",
+  "lat": 30.17,
+  "lon": 31.42
+ },
+ {
+  "slug": "rehab",
+  "name": "Rehab",
+  "name_ar": "الرحاب",
+  "zone": "new-cairo",
+  "lat": 30.059,
+  "lon": 31.493
+ },
+ {
+  "slug": "fifth-settlement",
+  "name": "Fifth Settlement",
+  "name_ar": "التجمع الخامس",
+  "zone": "new-cairo",
+  "lat": 30.0038,
+  "lon": 31.4249
+ },
+ {
+  "slug": "first-settlement",
+  "name": "First Settlement",
+  "name_ar": "التجمع الأول",
+  "zone": "new-cairo",
+  "lat": 30.0636,
+  "lon": 31.4472
+ },
+ {
+  "slug": "third-settlement",
+  "name": "Third Settlement",
+  "name_ar": "التجمع الثالث",
+  "zone": "new-cairo",
+  "lat": 29.9809,
+  "lon": 31.4346
+ },
+ {
+  "slug": "katameya",
+  "name": "Katameya",
+  "name_ar": "القطامية",
+  "zone": "new-cairo",
+  "lat": 29.993,
+  "lon": 31.41
+ },
+ {
+  "slug": "madinaty",
+  "name": "Madinaty",
+  "name_ar": "مدينتي",
+  "zone": "new-cairo",
+  "lat": 30.0917,
+  "lon": 31.6381
+ },
+ {
+  "slug": "shorouk",
+  "name": "El Shorouk",
+  "name_ar": "الشروق",
+  "zone": "new-cairo",
+  "lat": 30.1489,
+  "lon": 31.6296
+ },
+ {
+  "slug": "obour",
+  "name": "Obour",
+  "name_ar": "العبور",
+  "zone": "new-cairo",
+  "lat": 30.21,
+  "lon": 31.47
+ },
+ {
+  "slug": "mostakbal-city",
+  "name": "Mostakbal City",
+  "name_ar": "مدينة المستقبل",
+  "zone": "new-cairo",
+  "lat": 30.0501,
+  "lon": 31.6247
+ },
+ {
+  "slug": "new-capital",
+  "name": "New Capital",
+  "name_ar": "العاصمة الإدارية",
+  "zone": "new-cairo",
+  "lat": 30.0238,
+  "lon": 31.7549
+ },
+ {
+  "slug": "badr-city",
+  "name": "Badr City",
+  "name_ar": "مدينة بدر",
+  "zone": "new-cairo",
+  "lat": 30.1428,
+  "lon": 31.7428
+ }
+]

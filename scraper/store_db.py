@@ -71,7 +71,7 @@ ID_CHUNK = 150
 def load_existing(db: Client, vendor_id: str) -> dict[str, dict[str, Any]]:
     # row_hash (a generated column, migration 009) stands in for the compared fields,
     # so this reads ~40 bytes a product instead of the whole row.
-    rows = fetch_all(db, "products", "id,sku,delisted_at,price,original_price,row_hash",
+    rows = fetch_all(db, "products", "id,sku,delisted_at,price,original_price,row_hash,branch_mask",
                      vendor_id=("eq", vendor_id))
     return {r["sku"]: r for r in rows}
 
@@ -103,6 +103,9 @@ def price_changed(old: dict[str, Any] | None, new: dict[str, Any]) -> bool:
 
 
 def differs(old: dict[str, Any], new: dict[str, Any]) -> bool:
+    # branch_mask (per-branch stock) sits outside row_hash; stores without branches don't send it.
+    if "branch_mask" in new and old.get("branch_mask") != new["branch_mask"]:
+        return True
     return old.get("row_hash") != row_hash(new)
 
 
@@ -133,7 +136,7 @@ def save_products(db: Client, label: str, vendor_id: str, items: list[dict[str, 
     price changes.
 
     Each item needs: sku, title, price, original_price; optional: barcode, brand, category,
-    subcategory, url, image_url, in_stock.
+    subcategory, url, image_url, in_stock, branch_mask.
     """
     existing = load_existing(db, vendor_id)
     now = utcnow()

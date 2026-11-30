@@ -10,7 +10,7 @@ import { StoreLogo, StoreTitle } from '@/components/StoreBadge'
 import { imageSrc } from '@/lib/images'
 import { ArrowDownIcon, ArrowUpIcon, ExternalIcon } from '@/components/icons'
 import { aisleLook } from '@/lib/aisles'
-import { getAisle, getCheaperAlternatives, getHistory, getItem, getShelfNeighbours, type HistoryPoint } from '@/lib/catalog'
+import { getAisle, getCheaperAlternatives, getHistory, getItem, getShelfNeighbours, localizeItem, type HistoryPoint } from '@/lib/catalog'
 import { ago, egp, pct, price, shortDate, unitPrice } from '@/lib/format'
 import { itemPath, type Item, type Offer } from '@/lib/item'
 import { STORES, store } from '@/lib/stores'
@@ -77,9 +77,11 @@ function analyse(item: Item, history: HistoryPoint[]) {
 
 export default async function ProductPage({ params }: Props) {
   const { slug } = await params
-  const item = await load(params)
-  if (!item) notFound()
-  if (slug?.[0] !== item.slug || String(item.num) !== (await params).num) permanentRedirect(itemPath(item))
+  const found = await load(params)
+  if (!found) notFound()
+  if (slug?.[0] !== found.slug || String(found.num) !== (await params).num) permanentRedirect(itemPath(found))
+  // Prices and the cheapest store for the shopper's neighbourhood, if they picked one.
+  const { item, area, availableHere } = await localizeItem(found)
 
   const [history, alternatives, neighbours, aisle] = await Promise.all([
     getHistory(item),
@@ -138,6 +140,11 @@ export default async function ProductPage({ params }: Props) {
 
         <div className="min-w-0">
           <h1 className="font-display text-2xl font-extrabold leading-tight tracking-tight sm:text-4xl">{item.title}</h1>
+          {area && !availableHere && (
+            <p className="mt-2 rounded-xl bg-deal/40 px-3 py-2 text-sm font-semibold">
+              None of the stores that deliver to {area.name} have this right now. These are prices elsewhere in Cairo.
+            </p>
+          )}
 
           <div className="mt-4 rounded-card border border-line bg-card p-4 sm:p-5">
             <div className="flex flex-wrap items-end justify-between gap-3">
@@ -180,7 +187,7 @@ export default async function ProductPage({ params }: Props) {
             </p>
             <ul className="mt-3 space-y-2">
               {live.map(o => <OfferRow key={o.vendor} offer={o} best={best} first={multi && o.price <= best.price + 0.001} />)}
-              {out.map(o => <OfferRow key={o.vendor} offer={o} best={best} />)}
+              {out.map(o => <OfferRow key={o.vendor} offer={o} best={best} areaName={area?.name} />)}
             </ul>
             <p className="mt-2 text-xs text-faint">Prices from each store&apos;s website. Branch prices can differ.</p>
           </section>
@@ -225,7 +232,7 @@ export default async function ProductPage({ params }: Props) {
   )
 }
 
-function OfferRow({ offer: o, best, first = false }: { offer: Offer; best: Offer; first?: boolean }) {
+function OfferRow({ offer: o, best, first = false, areaName }: { offer: Offer; best: Offer; first?: boolean; areaName?: string }) {
   const s = store(o.vendor)
   const diff = o.price - best.price
   const onSale = o.original_price > o.price + 0.01
@@ -241,7 +248,11 @@ function OfferRow({ offer: o, best, first = false }: { offer: Offer; best: Offer
         <p className="flex flex-wrap items-center gap-x-2 text-sm font-bold">
           <Link href={`/stores/${s.slug}`} className="hover:underline"><StoreTitle slug={s.slug} /></Link>
           {first && <span className="rounded-full bg-save px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-white">Cheapest</span>}
-          {!o.in_stock && <span className="text-xs font-semibold text-muted">Out of stock</span>}
+          {!o.in_stock && (
+            <span className="text-xs font-semibold text-muted">
+              {o.not_here ? `Not at the branch that delivers to ${areaName ?? 'you'}` : 'Out of stock'}
+            </span>
+          )}
         </p>
         <p className="truncate text-xs text-muted" title={o.title}>{o.title}</p>
         {changed && (

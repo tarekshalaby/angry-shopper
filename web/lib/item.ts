@@ -16,6 +16,10 @@ export type Offer = {
   unit: string | null
   prev_price: number | null
   changed_at: string | null
+  /** Bit i = in stock at the store's branch i (stores that stock per branch). */
+  branches?: number
+  /** Set by localize(): in stock somewhere, but not at a branch that delivers to the shopper. */
+  not_here?: boolean
 }
 
 export type Item = {
@@ -86,6 +90,8 @@ export type Filters = {
   sort?: Sort
   limit?: number
   offset?: number
+  /** Neighbourhood id: only items deliverable there (set from the area cookie, not the URL). */
+  area?: number
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────

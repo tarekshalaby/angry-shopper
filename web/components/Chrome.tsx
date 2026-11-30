@@ -1,13 +1,18 @@
 import Link from 'next/link'
 import { Suspense } from 'react'
+import { cookies } from 'next/headers'
+import { AREA_COOKIE, getNeighbourhoods } from '@/lib/area'
 import { STORES } from '@/lib/stores'
+import { AreaPicker } from './AreaPicker'
 import { Logo } from './Logo'
 import { Container } from './Layout'
 import { TopNav } from './Nav'
 import { SearchBox } from './SearchBox'
 import { StoreTitle } from './StoreBadge'
 
-export function Header() {
+export async function Header() {
+  const [neighbourhoods, jar] = await Promise.all([getNeighbourhoods().catch(() => []), cookies()])
+  const current = jar.get(AREA_COOKIE)?.value ?? null
   return (
     <header className="sticky top-0 z-30 border-b border-line bg-paper/90 backdrop-blur">
       <Container className="flex h-16 items-center gap-4">
@@ -19,7 +24,13 @@ export function Header() {
             <SearchBox />
           </Suspense>
         </div>
-        <div className="ml-auto lg:ml-0">
+        <div className="ml-auto flex items-center gap-3 lg:ml-0">
+          {neighbourhoods.length > 0 && (
+            <AreaPicker
+              neighbourhoods={neighbourhoods.map(({ slug, name, name_ar, zone, lat, lon }) => ({ slug, name, name_ar, zone, lat, lon }))}
+              current={current}
+            />
+          )}
           <TopNav />
         </div>
       </Container>

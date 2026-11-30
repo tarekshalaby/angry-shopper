@@ -79,6 +79,7 @@ class Item:
     in_stock: bool
     first_seen_at: str
     last_seen_at: str
+    branch_mask: int | None = None   # bit i = in stock at the vendor's branch i (None: no branch data)
     size: Size = field(init=False)
     toks: frozenset[str] = field(init=False)
     nums: frozenset[str] = field(init=False)
@@ -109,7 +110,7 @@ def load_items(db: Client, vendors: dict[str, str]) -> list[Item]:
     rows = fetch_all(
         db, "products",
         "id,num,vendor_id,sku,barcode,title,brand,category,subcategory,url,image_url,"
-        "price,original_price,in_stock,first_seen_at,last_seen_at,"
+        "price,original_price,in_stock,first_seen_at,last_seen_at,branch_mask,"
         "aisle,shelf,size_qty,size_unit,pack_count,group_id",
         delisted_at=("is_", "null"),
     )
@@ -123,6 +124,7 @@ def load_items(db: Client, vendors: dict[str, str]) -> list[Item]:
             subcategory=r["subcategory"], url=r["url"], image_url=r["image_url"],
             price=float(r["price"]), original_price=float(r["original_price"] or r["price"]),
             in_stock=r["in_stock"], first_seen_at=r["first_seen_at"], last_seen_at=r["last_seen_at"],
+            branch_mask=r.get("branch_mask"),
             stored_attrs=attr_key(r["aisle"], r["shelf"], r["size_qty"], r["size_unit"],
                                   r["pack_count"], r["group_id"]),
         ))
@@ -356,12 +358,15 @@ def last_change(history: list[tuple[str, float]]) -> tuple[float | None, str | N
 def offer(it: Item, history: list[tuple[str, float]]) -> dict[str, Any]:
     prev, changed_at = last_change(history)
     up, unit = unit_price(it.price, it.size)
-    return {
+    o = {
         "vendor": it.vendor, "price": it.price, "original_price": it.original_price,
         "in_stock": it.in_stock, "url": it.url, "num": it.num, "product_id": it.id,
         "title": it.title, "size": it.size.label(), "unit_price": up, "unit": unit,
         "prev_price": prev, "changed_at": changed_at,
     }
+    if it.branch_mask is not None:
+        o["branches"] = it.branch_mask   # the site matches it against the shopper's neighbourhood
+    return o
 
 
 def best_by_preference(members: list[Item], attr: str) -> Any:
@@ -520,6 +525,42 @@ def last_scrape(db: Client) -> str | None:
 
 # ── main ──────────────────────────────────────────────────────────────────────
 
+def load_coverage(db: Client, vendors: dict[str, str]) -> tuple[dict[int, dict[str, int]], set[str]]:
+    """neighbourhood id → {vendor: mask of the branches delivering there}, and the vendors with
+    branch coverage at all (a vendor without any delivers wherever it has stock, as far as we know)."""
+    ids = {n["slug"]: n["id"] for n in db.table("neighbourhoods").select("slug,id").execute().data if n["id"] is not None}
+    coverage: dict[int, dict[str, int]] = {i: {} for i in ids.values()}
+    tracked: set[str] = set()
+    for c in fetch_all(db, "coverage", "neighbourhood,vendor_id,branch_mask", key="neighbourhood"):
+        if c["neighbourhood"] in ids:
+            v = vendors[c["vendor_id"]]
+            coverage[ids[c["neighbourhood"]]][v] = int(c["branch_mask"])
+            tracked.add(v)
+    return coverage, tracked
+
+
+def neighbourhood_reach(offers: list[dict[str, Any]], coverage: dict[int, dict[str, int]],
+                        tracked: set[str]) -> tuple[list[int] | None, list[int] | None]:
+    """Neighbourhood ids where at least one / at least two stores can deliver the item."""
+    if not coverage:
+        return None, None
+    live = [o for o in offers if o["in_stock"]]
+    any_, multi = [], []
+    for nb, cov in coverage.items():
+        n = 0
+        for o in live:
+            v = o["vendor"]
+            if v not in tracked:
+                n += 1
+            elif v in cov and (o.get("branches") is None or o["branches"] & cov[v]):
+                n += 1
+        if n >= 1:
+            any_.append(nb)
+        if n >= 2:
+            multi.append(nb)
+    return sorted(any_), sorted(multi)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dry-run", action="store_true")
@@ -543,6 +584,11 @@ def main() -> int:
     rows = [r for g in groups if (r := catalog_row(g, changes, now, built_at))]
     multi = sum(1 for r in rows if r["n_stores"] > 1)
     log.info("Catalog: %d items, %d at 2+ stores", len(rows), multi)
+
+    coverage, tracked = load_coverage(db, vendors)
+    for r in rows:
+        r["nb_any"], r["nb_multi"] = neighbourhood_reach(r["offers"], coverage, tracked)
+    log.info("Neighbourhoods: %d, stores with branch coverage: %s", len(coverage), ", ".join(sorted(tracked)) or "none")
 
     stats = store_stats(rows, sorted(set(vendors.values())))
     aisle_counts: dict[str, Any] = defaultdict(lambda: {"total": 0, "compare": 0, "shelves": Counter()})

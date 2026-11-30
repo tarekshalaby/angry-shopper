@@ -4,6 +4,14 @@ Magento GraphQL scraper for Gourmet, Hyper One, Seoudi and Spinneys.
 Every run upserts the current state of each product into `products` and writes a
 `price_history` row only when a product is new or its price changed.
 
+Seoudi, Spinneys and Hyper One stock per branch: their catalogue without a branch lists
+nearly everything as in stock. With a `sourcecode` header (a branch's inventory source) they
+answer for that branch — Seoudi flags each product IN_STOCK/OUT_OF_STOCK, Spinneys and Hyper
+One leave out what the branch doesn't have. Prices are the same at every branch. So after the
+full catalogue we ask each branch that serves one of our neighbourhoods (the `branches` table,
+filled by branches.py) and record products.branch_mask: bit i = in stock at the branch with
+bit i. A product counts as in stock when at least one of those branches has it.
+
 Usage:
     python scraper/magento.py                 # all Magento stores
     python scraper/magento.py gourmet seoudi  # selected stores
@@ -17,7 +25,7 @@ import os
 import re
 import sys
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 from dotenv import load_dotenv
@@ -51,6 +59,10 @@ class Store:
     graphql_url: str
     product_url: str              # format string with {url_key} and {url_suffix}
     barcode_attr: str | None = None
+    # How a branch listing shows stock: "flag" = every product with its stock_status (Seoudi),
+    # "listed" = only what the branch has (Spinneys, Hyper One). None = no branches (Gourmet).
+    branch_stock: str | None = None
+    always_walk: bool = False     # search totals stop at 10,000, so walk categories regardless
 
 
 STORES: dict[str, Store] = {
@@ -59,12 +71,12 @@ STORES: dict[str, Store] = {
         Store("gourmet",  "https://gourmetegypt.com/graphql",
               "https://gourmetegypt.com/{url_key}"),
         Store("hyperone", "https://mcprod.hyperone.com.eg/graphql",
-              "https://www.hyperone.com.eg/en/{url_key}{url_suffix}"),
+              "https://www.hyperone.com.eg/en/{url_key}{url_suffix}", branch_stock="listed"),
         Store("seoudi",   "https://mcprod.seoudisupermarket.com/graphql",
-              "https://seoudisupermarket.com/en/{url_key}{url_suffix}"),
+              "https://seoudisupermarket.com/en/{url_key}{url_suffix}", branch_stock="flag", always_walk=True),
         Store("spinneys", "https://mcprod.spinneys-egypt.com/graphql",
               "https://spinneys-egypt.com/en/product/{url_key}",
-              barcode_attr="alternative_skus"),
+              barcode_attr="alternative_skus", branch_stock="listed"),
     ]
 }
 
@@ -160,11 +172,14 @@ def parse_item(store: Store, item: dict[str, Any]) -> dict[str, Any] | None:
 
 # ── fetching ──────────────────────────────────────────────────────────────────
 
-async def gql(client: httpx.AsyncClient, store: Store, query: str) -> dict[str, Any]:
+async def gql(client: httpx.AsyncClient, store: Store, query: str,
+              headers: dict[str, str] | None = None) -> dict[str, Any]:
     for attempt in range(1, MAX_RETRIES + 1):
         await asyncio.sleep(REQUEST_DELAY)
         try:
-            r = await client.get(store.graphql_url, params={"query": query})
+            # POST, not GET: the stores' CDNs cache GET answers by URL and ignore the branch
+            # header, so a cached answer could belong to any branch (or to none).
+            r = await client.post(store.graphql_url, json={"query": query}, headers=headers)
             r.raise_for_status()
             body = r.json()
             if body.get("errors"):
@@ -181,8 +196,12 @@ async def gql(client: httpx.AsyncClient, store: Store, query: str) -> dict[str, 
 FALLBACK_PAGE_SIZE = 50
 
 
-def products_query(store: Store, selector: str, page: int, page_size: int = PAGE_SIZE) -> str:
-    fields = ITEM_FIELDS + (CUSTOM_ATTRS if store.barcode_attr else "")
+STOCK_FIELDS = "sku stock_status"
+
+
+def products_query(store: Store, selector: str, page: int, page_size: int = PAGE_SIZE,
+                   fields: str | None = None) -> str:
+    fields = fields or ITEM_FIELDS + (CUSTOM_ATTRS if store.barcode_attr else "")
     return (
         f"{{ products({selector}, pageSize: {page_size}, currentPage: {page}) "
         f"{{ total_count page_info {{ total_pages }} items {{ {fields} }} }} }}"
@@ -196,54 +215,110 @@ def collect(store: Store, items: list[dict[str, Any]], out: dict[str, dict[str, 
             out[parsed["sku"]] = parsed
 
 
+Sink = Callable[[list[dict[str, Any]]], None]
+
+
+@dataclass
+class Listing:
+    """What to ask for and where the items go: the full catalogue, or one branch's stock."""
+    sink: Sink
+    fields: str | None = None                 # None = full product fields
+    headers: dict[str, str] | None = None     # {"sourcecode": …} for one branch
+
+
 async def fetch_page_in_chunks(
-    client: httpx.AsyncClient, store: Store, selector: str, label: str, page: int, out: dict[str, dict[str, Any]]
+    client: httpx.AsyncClient, store: Store, selector: str, label: str, page: int, listing: Listing
 ) -> None:
     """A page can fail on one bad product; re-fetch it in small chunks and skip only the bad chunk."""
     per_page = PAGE_SIZE // FALLBACK_PAGE_SIZE
     for sub in range((page - 1) * per_page + 1, page * per_page + 1):
         try:
-            data = await gql(client, store, products_query(store, selector, sub, FALLBACK_PAGE_SIZE))
-            collect(store, data["products"]["items"], out)
+            q = products_query(store, selector, sub, FALLBACK_PAGE_SIZE, listing.fields)
+            listing.sink((await gql(client, store, q, listing.headers))["products"]["items"])
         except Exception as e:
             log.error("[%s → %s] page %d chunk %d skipped: %s", store.slug.upper(), label, page, sub, e)
 
 
 async def fetch_listing(
-    client: httpx.AsyncClient, store: Store, selector: str, label: str, out: dict[str, dict[str, Any]]
+    client: httpx.AsyncClient, store: Store, selector: str, label: str, listing: Listing
 ) -> int:
-    """Page through one listing into `out` (keyed by sku). Returns total_count."""
+    """Page through one listing into listing.sink. Returns total_count."""
     page, total_pages, total = 1, 1, 0
     while page <= total_pages:
         try:
-            data = (await gql(client, store, products_query(store, selector, page)))["products"]
+            q = products_query(store, selector, page, fields=listing.fields)
+            data = (await gql(client, store, q, listing.headers))["products"]
         except Exception as e:
             log.warning("[%s → %s] page %d failed (%s), retrying in chunks", store.slug.upper(), label, page, e)
-            await fetch_page_in_chunks(client, store, selector, label, page, out)
+            await fetch_page_in_chunks(client, store, selector, label, page, listing)
             page += 1
             continue
         total_pages = data["page_info"]["total_pages"] or 0
         total = data["total_count"]
-        collect(store, data["items"], out)
+        listing.sink(data["items"])
         log.info("[%s → %s] page %d/%d — %d items", store.slug.upper(), label, page, total_pages, len(data["items"]))
         page += 1
     return total
 
 
-async def fetch_store(store: Store) -> list[dict[str, Any]]:
+async def fetch_everything(client: httpx.AsyncClient, store: Store, label: str, listing: Listing) -> None:
+    """Search lists at most 10,000 products; past that (or always, for some stores) walk the
+    top-level categories instead."""
+    if not store.always_walk:
+        total = await fetch_listing(client, store, 'search: ""', label, listing)
+        if total < SEARCH_CAP:
+            return
+    data = await gql(client, store, "{ categoryList(filters: {}) { id children { id name product_count } } }",
+                     listing.headers)
+    for cat in data["categoryList"][0]["children"] or []:
+        if cat["product_count"]:
+            await fetch_listing(client, store, f'filter: {{ category_id: {{ eq: "{cat["id"]}" }} }}',
+                                f'{label} {cat["name"]}', listing)
+
+
+async def fetch_store(store: Store, branches: list[dict[str, Any]]) -> list[dict[str, Any]]:
     products: dict[str, dict[str, Any]] = {}
     async with httpx.AsyncClient(headers={"User-Agent": USER_AGENT}, timeout=120) as client:
-        total = await fetch_listing(client, store, 'search: ""', "ALL", products)
-        if total >= SEARCH_CAP:
-            # Search results are capped, so walk the top-level categories instead.
-            data = await gql(client, store, "{ categoryList(filters: {}) { id children { id name product_count } } }")
-            for cat in data["categoryList"][0]["children"] or []:
-                if cat["product_count"]:
-                    await fetch_listing(
-                        client, store, f'filter: {{ category_id: {{ eq: "{cat["id"]}" }} }}', cat["name"], products
-                    )
+        await fetch_everything(client, store, "ALL", Listing(lambda items: collect(store, items, products)))
+        if store.branch_stock and branches:
+            await fetch_branch_stock(client, store, branches, products)
     log.info("[%s] fetched %d products", store.slug.upper(), len(products))
     return list(products.values())
+
+
+async def fetch_branch_stock(client: httpx.AsyncClient, store: Store, branches: list[dict[str, Any]],
+                             products: dict[str, dict[str, Any]]) -> None:
+    """Set branch_mask (and in_stock) on every product from each branch's own listing."""
+    masks: dict[str, int] = {}
+    extra: dict[str, dict[str, Any]] = {}
+    for b in branches:
+        bit = 1 << b["bit"]
+        before = sum(1 for m in masks.values() if m & bit)
+
+        def sink(items: list[dict[str, Any]], bit: int = bit) -> None:
+            for item in items:
+                if item.get("stock_status") == "IN_STOCK":
+                    masks[item["sku"]] = masks.get(item["sku"], 0) | bit
+                    if item["sku"] not in products and "name" in item:
+                        collect(store, [item], extra)     # a product the full listing didn't reach
+
+        listing = Listing(sink, fields=STOCK_FIELDS if store.branch_stock == "flag" else None,
+                          headers={"sourcecode": b["code"]})
+        try:
+            await fetch_everything(client, store, f'branch {b["name"]}', listing)
+        except Exception as e:
+            # Without this branch's answer we can't say what it stocks; better to keep the
+            # last known state than to mark everything there out of stock.
+            raise RuntimeError(f'branch {b["code"]} ({b["name"]}) failed: {e}') from e
+        log.info("[%s] branch %s: %d products in stock", store.slug.upper(), b["name"],
+                 sum(1 for m in masks.values() if m & bit) - before)
+    products.update({k: v for k, v in extra.items() if k not in products})
+    for sku, p in products.items():
+        p["branch_mask"] = masks.get(sku, 0)
+        p["in_stock"] = p["branch_mask"] != 0
+    log.info("[%s] %d of %d products in stock at one of %d branches (%d found only in branch listings)",
+             store.slug.upper(), sum(1 for p in products.values() if p["in_stock"]), len(products),
+             len(branches), len(extra))
 
 
 # ── run ───────────────────────────────────────────────────────────────────────
@@ -253,11 +328,19 @@ async def fetch_store(store: Store) -> list[dict[str, Any]]:
 DB_LOCK = asyncio.Lock()
 
 
-async def run_store(db: Client | None, store: Store, vendor_id: str | None) -> bool:
+def load_branches(db: Client | None, vendor_id: str | None) -> list[dict[str, Any]]:
+    if not (db and vendor_id):
+        return []
+    return (db.table("branches").select("code,name,bit").eq("vendor_id", vendor_id)
+            .eq("active", True).order("bit").execute().data)
+
+
+async def run_store(db: Client | None, store: Store, vendor_id: str | None,
+                    branches: list[dict[str, Any]]) -> bool:
     label = store.slug.upper()
     run_id = start_run(db, vendor_id) if db and vendor_id else None
     try:
-        items = await fetch_store(store)
+        items = await fetch_store(store, branches)
         if not items:
             raise RuntimeError("no products fetched")
         changes = 0
@@ -278,19 +361,22 @@ async def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("stores", nargs="*", help=f"store slugs (default: all of {', '.join(STORES)})")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--no-branches", action="store_true", help="skip the per-branch stock pass")
     args = parser.parse_args()
     unknown = set(args.stores) - set(STORES)
     if unknown:
         parser.error(f"unknown store(s): {', '.join(sorted(unknown))}")
     selected = [STORES[s] for s in (args.stores or STORES)]
 
-    db: Client | None = None
-    vendor_ids: dict[str, str] = {}
-    if not args.dry_run:
-        db = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
-        vendor_ids = {v["slug"]: v["id"] for v in db.table("vendors").select("id,slug").execute().data}
+    # The database is read even on a dry run, for each store's branches.
+    reader = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
+    vendor_ids = {v["slug"]: v["id"] for v in reader.table("vendors").select("id,slug").execute().data}
+    branches = {s.slug: load_branches(reader, vendor_ids.get(s.slug)) if s.branch_stock else [] for s in selected}
+    if args.no_branches:
+        branches = {k: [] for k in branches}
+    db: Client | None = None if args.dry_run else reader
 
-    results = await asyncio.gather(*(run_store(db, s, vendor_ids.get(s.slug)) for s in selected))
+    results = await asyncio.gather(*(run_store(db, s, vendor_ids.get(s.slug), branches[s.slug]) for s in selected))
     return 0 if all(results) else 1
 
 

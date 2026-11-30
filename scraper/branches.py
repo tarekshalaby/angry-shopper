@@ -1,0 +1,257 @@
+"""
+Branch coverage — which branch of each store delivers to each neighbourhood.
+
+Most stores stock (and some price) per branch, and pick the branch from the delivery address.
+This asks each store's own "who serves this point?" lookup for a few points in every
+neighbourhood in data/neighbourhoods.json, and writes:
+
+    neighbourhoods  the list shoppers pick from
+    branches        every branch that serves at least one neighbourhood, with a fixed bit (0–52)
+    coverage        neighbourhood × store → bitmask of the branches that deliver there
+
+Scrapers then record, per product, a bitmask of the branches that have it in stock
+(products.branch_mask), and the site shows a product in a neighbourhood when the two overlap.
+
+Lookups:
+    Seoudi, Hyper One   GraphQL findStore(lat, lng) → district → available_store.storeSource.source_code
+    Spinneys            GraphQL findStore(lat, lng) → store.storeSource.source_code
+    Metro               POST /select-my-branch2 (lat, long) → branches (the shopper picks one; we keep all)
+    Oscar               delivery zones from GetRegions (polygons), matched locally
+
+Coverage changes rarely, so this runs weekly (and on demand), not with every scrape.
+
+Usage:
+    python scraper/branches.py [--dry-run] [--stores seoudi,spinneys,...]
+"""
+
+import argparse
+import json
+import logging
+import math
+import os
+import re
+import sys
+import time
+from collections import defaultdict
+from pathlib import Path
+from typing import Any, Callable
+
+import httpx
+from dotenv import load_dotenv
+from supabase import create_client
+
+load_dotenv()
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(levelname)-8s %(message)s", datefmt="%H:%M:%S")
+log = logging.getLogger("branches")
+logging.getLogger("httpx").setLevel(logging.WARNING)
+
+NEIGHBOURHOODS = Path(__file__).parent / "data" / "neighbourhoods.json"
+HEADERS = {"User-Agent": "AngryShopper/1.0 (+https://theangryshopper.com)"}
+REQUEST_DELAY = 1.5
+MAX_BIT = 52            # masks travel through JSON to the site; keep them exact as JS numbers
+OFFSET_M = 700          # extra sample points this far N/S/E/W of a neighbourhood's centre
+
+Point = tuple[float, float]
+Branch = tuple[str, str]  # (code, name)
+
+
+def sample_points(lat: float, lon: float) -> list[Point]:
+    """The centre plus four points around it, so a zone edge near the centre doesn't hide a branch."""
+    dlat = OFFSET_M / 111_320
+    dlon = OFFSET_M / (111_320 * math.cos(math.radians(lat)))
+    return [(lat, lon), (lat + dlat, lon), (lat - dlat, lon), (lat, lon + dlon), (lat, lon - dlon)]
+
+
+class Client:
+    def __init__(self) -> None:
+        self.http = httpx.Client(headers=HEADERS, timeout=60, follow_redirects=True)
+        self.last: dict[str, float] = {}
+
+    def wait(self, host: str) -> None:
+        gap = time.monotonic() - self.last.get(host, 0)
+        if gap < REQUEST_DELAY:
+            time.sleep(REQUEST_DELAY - gap)
+        self.last[host] = time.monotonic()
+
+    def post(self, url: str, **kw: Any) -> httpx.Response:
+        self.wait(httpx.URL(url).host)
+        for attempt in range(3):
+            try:
+                r = self.http.post(url, **kw)
+                r.raise_for_status()
+                return r
+            except httpx.HTTPError as e:
+                if attempt == 2:
+                    raise
+                log.warning("%s failed (%s), retrying", url, e)
+                time.sleep(5 * (attempt + 1))
+        raise AssertionError("unreachable")
+
+
+# ── per-store lookups: point → branches serving it ───────────────────────────
+
+MAGENTO = {
+    "seoudi": ("https://mcprod.seoudisupermarket.com/graphql", "district"),
+    "hyperone": ("https://mcprod.hyperone.com.eg/graphql", "district"),
+    "spinneys": ("https://mcprod.spinneys-egypt.com/graphql", "store"),
+}
+FIND_DISTRICT = ("query($lat:String!,$lng:String!){ findStore(lat:$lat,lng:$lng){ "
+                 "district { available_store { name is_active storeSource { source_code } } } } }")
+FIND_STORE = ("query($lat:String!,$lng:String!){ findStore(lat:$lat,lng:$lng){ "
+              "store { name is_active storeSource { source_code } } } }")
+
+
+def magento_lookup(store: str) -> Callable[[Client, Point], list[Branch]]:
+    url, shape = MAGENTO[store]
+
+    def lookup(c: Client, p: Point) -> list[Branch]:
+        q = FIND_DISTRICT if shape == "district" else FIND_STORE
+        body = c.post(url, json={"query": q, "variables": {"lat": str(p[0]), "lng": str(p[1])}}).json()
+        found = (body.get("data") or {}).get("findStore") or {}
+        s = ((found.get("district") or {}).get("available_store") if shape == "district" else found.get("store")) or {}
+        code = (s.get("storeSource") or {}).get("source_code")
+        return [(str(code).strip(), (s.get("name") or "").strip())] if code and s.get("is_active", True) else []
+
+    return lookup
+
+
+class Metro:
+    BASE = "https://www.metro-markets.com"
+
+    def __init__(self) -> None:
+        self.token: str | None = None
+
+    def __call__(self, c: Client, p: Point) -> list[Branch]:
+        if not self.token:
+            c.wait("www.metro-markets.com")
+            page = c.http.get(f"{self.BASE}/select-my-branch").text
+            m = re.search(r'name="_token" value="([^"]+)"', page)
+            if not m:
+                raise RuntimeError("Metro branch page has no form token")
+            self.token = m.group(1)
+        body = c.post(f"{self.BASE}/select-my-branch2",
+                      data={"_token": self.token, "latitude": str(p[0]), "longitude": str(p[1])}).json()
+        found = (body.get("branches") or {}).get("branches") or []
+        return [(str(b["id"]), (b.get("name") or "").strip()) for b in found]
+
+
+class Oscar:
+    URL = "http://92.205.179.211:777/api/service/new/GetRegions/g2r7m1x4v5k9t3n8w0q6s2b4z7"
+
+    def __init__(self) -> None:
+        self.zones: list[tuple[str, str, list[list[float]]]] | None = None
+
+    def __call__(self, c: Client, p: Point) -> list[Branch]:
+        if self.zones is None:
+            regions = c.post(self.URL).json().get("regions") or []
+            self.zones = [(r["Code"], r.get("Name") or r["Code"], json.loads(r["Boundries"]))
+                          for r in regions if r.get("Boundries")]
+        return [(code, name) for code, name, poly in self.zones if inside(p, poly)]
+
+
+def inside(p: Point, poly: list[list[float]]) -> bool:
+    """Ray casting; poly is [[lat, lon], …]."""
+    lat, lon = p
+    hit, j = False, len(poly) - 1
+    for i in range(len(poly)):
+        yi, xi = poly[i]
+        yj, xj = poly[j]
+        if (xi > lon) != (xj > lon) and lat < (yj - yi) * (lon - xi) / ((xj - xi) or 1e-12) + yi:
+            hit = not hit
+        j = i
+    return hit
+
+
+LOOKUPS: dict[str, Callable[[], Callable[[Client, Point], list[Branch]]]] = {
+    "seoudi": lambda: magento_lookup("seoudi"),
+    "spinneys": lambda: magento_lookup("spinneys"),
+    "hyperone": lambda: magento_lookup("hyperone"),
+    "metro": Metro,
+    "oscar": Oscar,
+}
+CENTRE_ONLY = {"oscar"}   # local polygon test: the centre is exact enough and costs nothing extra
+
+
+def resolve(stores: list[str], neighbourhoods: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """store → {"branches": {code: name}, "coverage": {neighbourhood: [codes]}}"""
+    c = Client()
+    out: dict[str, dict[str, Any]] = {}
+    for store in stores:
+        lookup = LOOKUPS[store]()
+        names: dict[str, str] = {}
+        cov: dict[str, set[str]] = defaultdict(set)
+        for n in neighbourhoods:
+            points = [(n["lat"], n["lon"])] if store in CENTRE_ONLY else sample_points(n["lat"], n["lon"])
+            for p in points:
+                try:
+                    for code, name in lookup(c, p):
+                        names.setdefault(code, name)
+                        cov[n["slug"]].add(code)
+                except Exception as e:
+                    log.error("[%s → %s] lookup failed: %s", store.upper(), n["slug"], e)
+            log.info("[%s → %s] %s", store.upper(), n["slug"], ", ".join(names[x] for x in sorted(cov[n["slug"]])) or "—")
+        out[store] = {"branches": names, "coverage": {k: sorted(v) for k, v in cov.items()}}
+        log.info("[%s] %d branches serve %d of %d neighbourhoods", store.upper(), len(names),
+                 sum(1 for v in cov.values() if v), len(neighbourhoods))
+    return out
+
+
+# ── database ──────────────────────────────────────────────────────────────────
+
+def save(db: Any, neighbourhoods: list[dict[str, Any]], resolved: dict[str, dict[str, Any]]) -> None:
+    # Each neighbourhood keeps a small fixed id: catalog.nb_any / nb_multi list these ids.
+    ids = {n["slug"]: n["id"] for n in db.table("neighbourhoods").select("slug,id").execute().data}
+    next_id = max([i for i in ids.values() if i is not None], default=0) + 1
+    rows = []
+    for n in neighbourhoods:
+        if ids.get(n["slug"]) is None:
+            ids[n["slug"]] = next_id
+            next_id += 1
+        rows.append({**{k: n[k] for k in ("slug", "name", "name_ar", "zone", "lat", "lon")}, "id": ids[n["slug"]]})
+    db.table("neighbourhoods").upsert(rows).execute()
+    vendors = {v["slug"]: v["id"] for v in db.table("vendors").select("id,slug").execute().data}
+    for store, data in resolved.items():
+        vid = vendors[store]
+        existing = {b["code"]: b for b in db.table("branches").select("id,code,bit").eq("vendor_id", vid).execute().data}
+        used = {b["bit"] for b in existing.values()}
+        bits = {code: b["bit"] for code, b in existing.items()}
+        for code in sorted(data["branches"]):
+            if code not in bits:
+                free = next((i for i in range(MAX_BIT + 1) if i not in used), None)
+                if free is None:
+                    raise RuntimeError(f"{store}: more than {MAX_BIT + 1} branches")
+                bits[code] = free
+                used.add(free)
+        rows = [{"vendor_id": vid, "code": code, "name": data["branches"].get(code) or code, "bit": bits[code],
+                 "active": code in data["branches"]} for code in bits]
+        db.table("branches").upsert(rows, on_conflict="vendor_id,code").execute()
+        coverage = [{"neighbourhood": slug, "vendor_id": vid,
+                     "branch_mask": sum(1 << bits[c] for c in codes)}
+                    for slug, codes in data["coverage"].items() if codes]
+        db.table("coverage").delete().eq("vendor_id", vid).execute()
+        if coverage:
+            db.table("coverage").insert(coverage).execute()
+        log.info("[%s] saved %d branches, coverage for %d neighbourhoods", store.upper(), len(rows), len(coverage))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--stores", default=",".join(LOOKUPS))
+    args = parser.parse_args()
+    stores = [s for s in args.stores.split(",") if s]
+    unknown = set(stores) - set(LOOKUPS)
+    if unknown:
+        parser.error(f"unknown store(s): {', '.join(sorted(unknown))}")
+    neighbourhoods = json.loads(NEIGHBOURHOODS.read_text())
+    resolved = resolve(stores, neighbourhoods)
+    if args.dry_run:
+        print(json.dumps(resolved, ensure_ascii=False, indent=1))
+        return 0
+    save(create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"]), neighbourhoods, resolved)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

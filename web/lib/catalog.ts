@@ -1,5 +1,6 @@
 import 'server-only'
 import { cache } from 'react'
+import { getArea, localize, trackedStores, type Area } from './area'
 import { memo } from './memo'
 import { db } from './supabase'
 import type { StoreSlug } from './stores'
@@ -33,10 +34,45 @@ export async function getAisle(slug: string): Promise<Aisle | undefined> {
 
 // ── Listing ───────────────────────────────────────────────────────────────────
 
-export const listItems = memo('list', 10 * MIN, async (f: Filters): Promise<{ items: Item[]; total: number }> => {
+/** Catalog items for a listing, as seen from the shopper's neighbourhood (if they picked one). */
+export async function listItems(f: Filters): Promise<{ items: Item[]; total: number }> {
+  const area = await getArea()
+  const { items, total } = await queryItems({ ...f, area: area?.id })
+  if (!area) return { items, total }
+  const local = await localizeAll(items, area)
+  const kept = local.filter(it => {
+    if (!it.offers.some(o => o.in_stock)) return false
+    if (f.store && !it.offers.some(o => o.vendor === f.store && o.in_stock)) return false
+    if (f.deal === 'gap') return it.saving > 0 && (!f.store || it.best_vendor === f.store)
+    if (f.deal === 'sale') return it.sale_pct > 0
+    if (f.deal === 'drop') return it.drop_pct > 0
+    return true
+  })
+  return { items: kept, total: Math.max(kept.length, total - (items.length - kept.length)) }
+}
+
+async function localizeAll(items: Item[], area: Area | null): Promise<Item[]> {
+  if (!area) return items
+  const tracked = await trackedStores()
+  return items.map(it => localize(it, area, tracked))
+}
+
+/** One item for the shopper's neighbourhood; falls back to all of Cairo if it can't be had there. */
+export async function localizeItem(item: Item): Promise<{ item: Item; area: Area | null; availableHere: boolean }> {
+  const area = await getArea()
+  if (!area) return { item, area, availableHere: true }
+  const local = localize(item, area, await trackedStores())
+  const availableHere = local.offers.some(o => o.in_stock)
+  return { item: availableHere ? local : item, area, availableHere }
+}
+
+const queryItems = memo('list', 10 * MIN, async (f: Filters): Promise<{ items: Item[]; total: number }> => {
   const limit = f.limit ?? 36
   const offset = f.offset ?? 0
   let q = db.from('catalog').select(COLUMNS, { count: 'exact' })
+
+  // Neighbourhood: comparisons need two stores there, everything else one.
+  if (f.area != null) q = q.contains(f.compare || f.deal === 'gap' ? 'nb_multi' : 'nb_any', [f.area])
 
   if (f.aisle) q = q.eq('aisle', f.aisle)
   if (f.shelf) q = q.eq('shelf', f.shelf)
@@ -126,7 +162,8 @@ export async function getItemsByNums(nums: number[]): Promise<Item[]> {
   const found = (data ?? []) as unknown as Item[]
   const missing = nums.filter(n => !found.some(i => i.num === n))
   const resolved = await Promise.all(missing.slice(0, 50).map(getItem))
-  return [...found, ...resolved.filter((i): i is Item => !!i)]
+  // A shopping list keeps every item, but prices and the cheapest store are for the shopper's area.
+  return localizeAll([...found, ...resolved.filter((i): i is Item => !!i)], await getArea())
 }
 
 export type HistoryPoint = { vendor: StoreSlug; price: number; at: string }
@@ -160,8 +197,14 @@ export async function getCheaperAlternatives(item: Item, take = 10): Promise<Ite
     .gt('unit_price', item.unit_price * 0.2)
     .order('n_stores', { ascending: false })
     .order('unit_price', { ascending: true })
-    .limit(take)
-  return (data ?? []) as unknown as Item[]
+    .limit(take * 2)
+  return inArea((data ?? []) as unknown as Item[], take)
+}
+
+/** Keep the items the shopper can get in their neighbourhood, priced for it. */
+async function inArea(items: Item[], take: number): Promise<Item[]> {
+  const local = await localizeAll(items, await getArea())
+  return local.filter(it => it.offers.some(o => o.in_stock)).slice(0, take)
 }
 
 export async function getShelfNeighbours(item: Item, take = 12): Promise<Item[]> {
@@ -172,6 +215,6 @@ export async function getShelfNeighbours(item: Item, take = 12): Promise<Item[]>
     .neq('key', item.key)
     .gte('n_stores', 2)
     .order('saving', { ascending: false })
-    .limit(take)
-  return (data ?? []) as unknown as Item[]
+    .limit(take * 2)
+  return inArea((data ?? []) as unknown as Item[], take)
 }

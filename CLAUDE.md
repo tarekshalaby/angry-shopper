@@ -52,6 +52,7 @@ scraper/metro.py          → Metro
 scraper/talabat.py        → Talabat Mart (one branch), then Carrefour (`--store carrefour`)
 scraper/breadfast.py      → Breadfast (one dark store)
 scraper/oscar.py          → Oscar (chain-wide prices)
+scraper/branches.py       → (weekly) which branch serves each neighbourhood → `branches`, `coverage`
 scraper/build_catalog.py  → classify, link stores, deals, stats → `catalog` + `site_stats`
 ```
 - `store_db.py`: shared upsert / change-only price history.
@@ -77,6 +78,25 @@ for hours). So:
 - build_catalog writes product aisle/size/group only for products where they changed.
 - All reads use keyset pagination (`fetch_all` in store_db.py); writes split in half and
   retry on statement timeouts. Avoid ad-hoc full rebuilds in a loop.
+
+## Branches and neighbourhoods
+
+Seoudi, Spinneys, Hyper One and Metro list nearly everything as in stock unless asked about one
+branch; prices are the same at every branch. So:
+- `scraper/branches.py` (weekly, `.github/workflows/coverage.yml`) asks each store's own "who serves
+  this point?" lookup for 5 points in each of the 53 neighbourhoods in `scraper/data/neighbourhoods.json`
+  (Magento `findStore(lat,lng)`, Metro `POST /select-my-branch2`, Oscar's zone polygons) → tables
+  `neighbourhoods` (fixed small `id`), `branches` (fixed `bit` 0–52 per store), `coverage` (mask).
+- Scrapers ask every delivering branch what it stocks and write `products.branch_mask`; `in_stock`
+  = some delivering branch has it. Magento: `sourcecode` header, always POST (the CDNs cache GET by
+  URL and ignore the header — a GET with the header once poisoned Hyper One's cache). Metro: one
+  session per branch via `POST /choose-my-branch2` (~80 min for 21 branches).
+- `build_catalog.py` writes `catalog.nb_any` / `nb_multi` (neighbourhood ids where 1 / 2+ stores can
+  deliver); offers carry `branches` (the mask). The site's header picker sets an `area` cookie;
+  `web/lib/area.ts` filters (`contains` on nb_*) and re-prices offers with BigInt masks.
+- Not mapped yet: Talabat Mart, Carrefour, Breadfast (Dokki branch, shown everywhere); Gourmet has
+  no branches. Oscar uses its zones only (its stock barely varies by zone). Store rankings on
+  /stores are still for all of Cairo.
 
 ## Database
 

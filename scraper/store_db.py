@@ -189,10 +189,12 @@ def start_run(db: Client, vendor_id: str) -> str:
 def finish_run(
     db: Client, run_id: str, *, products_seen: int = 0, price_changes: int = 0, error: str | None = None
 ) -> None:
+    # Some exceptions (httpx timeouts) have an empty message: still an error.
+    failed = error is not None
     db.table("scrape_runs").update({
-        "status": "error" if error else "done",
+        "status": "error" if failed else "done",
         "finished_at": utcnow(),
         "products_seen": products_seen,
         "price_changes": price_changes,
-        "error": error[:1000] if error else None,
+        "error": (error or "unknown error")[:1000] if failed else None,
     }).eq("id", run_id).execute()

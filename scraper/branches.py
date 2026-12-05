@@ -16,6 +16,9 @@ Lookups:
     Seoudi, Hyper One   GraphQL findStore(lat, lng) → district → available_store.storeSource.source_code
     Spinneys            GraphQL findStore(lat, lng) → store.storeSource.source_code
     Metro               POST /select-my-branch2 (lat, long) → branches (the shopper picks one; we keep all)
+    Gourmet             delivery zones from /ge_location/location/boundarycollection/ (polygons), matched
+                        locally; then /ge_location/location/switch/ once per zone → the zone's inventory
+                        source (the context_ge_msi_source_code cookie it sets)
     Oscar               delivery zones from GetRegions (polygons), matched locally
 
 Coverage changes rarely, so this runs weekly (and on demand), not with every scrape.
@@ -35,6 +38,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import unquote_plus
 
 import httpx
 from dotenv import load_dotenv
@@ -150,6 +154,46 @@ class Oscar:
         return [(code, name) for code, name, poly in self.zones if inside(p, poly)]
 
 
+class Gourmet:
+    """Gourmet's site picks a delivery zone from the shopper's pin, and the zone's inventory source
+    (a cookie) decides what shows as in stock. Guests can ask, given any form_key sent both as a
+    field and as a cookie."""
+    BASE = "https://gourmetegypt.com/ge_location/location"
+    FORM_KEY = "angryshopper0001"
+
+    def __init__(self) -> None:
+        self.zones: list[tuple[str, list[list[float]]]] | None = None
+        self.sources: dict[str, Branch | None] = {}     # zone id → its source (None: no delivery)
+
+    def form(self, c: Client, path: str, data: dict[str, str]) -> httpx.Response:
+        c.wait("gourmetegypt.com")
+        r = c.http.post(f"{self.BASE}/{path}/", data={**data, "form_key": self.FORM_KEY},
+                        cookies={"form_key": self.FORM_KEY}, follow_redirects=False)
+        if r.status_code >= 400:
+            r.raise_for_status()
+        return r
+
+    def __call__(self, c: Client, p: Point) -> list[Branch]:
+        if self.zones is None:
+            body = self.form(c, "boundarycollection", {}).json()
+            if isinstance(body, str):       # the JSON comes wrapped in a JSON string
+                body = json.loads(body)
+            self.zones = [(zid, [[float(lat), float(lon)] for lat, lon in poly])
+                          for zid, poly in (body.get("coordinates") or {}).items() if poly]
+            if not self.zones:
+                raise RuntimeError("Gourmet returned no delivery zones")
+        zone = next((zid for zid, poly in self.zones if inside(p, poly)), None)
+        if zone is None:
+            return []
+        if zone not in self.sources:
+            r = self.form(c, "switch", {"latitude": str(p[0]), "longitude": str(p[1])})
+            code = r.cookies.get("context_ge_msi_source_code")
+            name = unquote_plus(r.cookies.get("context_ge_msi_source_name") or "")
+            self.sources[zone] = (code, name or code) if code and code != "deleted" else None
+        found = self.sources[zone]
+        return [found] if found else []
+
+
 def inside(p: Point, poly: list[list[float]]) -> bool:
     """Ray casting; poly is [[lat, lon], …]."""
     lat, lon = p
@@ -169,6 +213,7 @@ LOOKUPS: dict[str, Callable[[], Callable[[Client, Point], list[Branch]]]] = {
     "hyperone": lambda: magento_lookup("hyperone"),
     "metro": Metro,
     "oscar": Oscar,
+    "gourmet": Gourmet,
 }
 CENTRE_ONLY = {"oscar"}   # local polygon test: the centre is exact enough and costs nothing extra
 

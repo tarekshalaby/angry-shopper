@@ -4,10 +4,11 @@ Magento GraphQL scraper for Gourmet, Hyper One, Seoudi and Spinneys.
 Every run upserts the current state of each product into `products` and writes a
 `price_history` row only when a product is new or its price changed.
 
-Seoudi, Spinneys and Hyper One stock per branch: their catalogue without a branch lists
-nearly everything as in stock. With a `sourcecode` header (a branch's inventory source) they
-answer for that branch — Seoudi flags each product IN_STOCK/OUT_OF_STOCK, Spinneys and Hyper
-One leave out what the branch doesn't have. Prices are the same at every branch. So after the
+All four stock per branch: their catalogue without a branch lists nearly everything as in
+stock. With a branch's inventory source — a `sourcecode` header, or for Gourmet the
+`context_ge_msi_source_code` cookie its site sets — they answer for that branch: Seoudi and
+Gourmet flag each product IN_STOCK/OUT_OF_STOCK, Spinneys and Hyper One leave out what the
+branch doesn't have. Prices are the same at every branch. So after the
 full catalogue we ask each branch that serves one of our neighbourhoods (the `branches` table,
 filled by branches.py) and record products.branch_mask: bit i = in stock at the branch with
 bit i. A product counts as in stock when at least one of those branches has it.
@@ -59,9 +60,10 @@ class Store:
     graphql_url: str
     product_url: str              # format string with {url_key} and {url_suffix}
     barcode_attr: str | None = None
-    # How a branch listing shows stock: "flag" = every product with its stock_status (Seoudi),
-    # "listed" = only what the branch has (Spinneys, Hyper One). None = no branches (Gourmet).
+    # How a branch listing shows stock: "flag" = every product with its stock_status (Seoudi,
+    # Gourmet), "listed" = only what the branch has (Spinneys, Hyper One). None = no branches.
     branch_stock: str | None = None
+    branch_cookie: str | None = None  # the branch goes in this cookie instead of a sourcecode header
     always_walk: bool = False     # search totals stop at 10,000, so walk categories regardless
 
 
@@ -69,7 +71,8 @@ STORES: dict[str, Store] = {
     s.slug: s
     for s in [
         Store("gourmet",  "https://gourmetegypt.com/graphql",
-              "https://gourmetegypt.com/{url_key}"),
+              "https://gourmetegypt.com/{url_key}", branch_stock="flag",
+              branch_cookie="context_ge_msi_source_code"),
         Store("hyperone", "https://mcprod.hyperone.com.eg/graphql",
               "https://www.hyperone.com.eg/en/{url_key}{url_suffix}", branch_stock="listed"),
         Store("seoudi",   "https://mcprod.seoudisupermarket.com/graphql",
@@ -223,7 +226,7 @@ class Listing:
     """What to ask for and where the items go: the full catalogue, or one branch's stock."""
     sink: Sink
     fields: str | None = None                 # None = full product fields
-    headers: dict[str, str] | None = None     # {"sourcecode": …} for one branch
+    headers: dict[str, str] | None = None     # one branch: see branch_headers
 
 
 async def fetch_page_in_chunks(
@@ -286,6 +289,11 @@ async def fetch_store(store: Store, branches: list[dict[str, Any]]) -> list[dict
     return list(products.values())
 
 
+def branch_headers(store: Store, code: str) -> dict[str, str]:
+    # A Cookie header set on the request wins over the client's cookie jar.
+    return {"Cookie": f"{store.branch_cookie}={code}"} if store.branch_cookie else {"sourcecode": code}
+
+
 async def fetch_branch_stock(client: httpx.AsyncClient, store: Store, branches: list[dict[str, Any]],
                              products: dict[str, dict[str, Any]]) -> None:
     """Set branch_mask (and in_stock) on every product from each branch's own listing."""
@@ -303,7 +311,7 @@ async def fetch_branch_stock(client: httpx.AsyncClient, store: Store, branches: 
                         collect(store, [item], extra)     # a product the full listing didn't reach
 
         listing = Listing(sink, fields=STOCK_FIELDS if store.branch_stock == "flag" else None,
-                          headers={"sourcecode": b["code"]})
+                          headers=branch_headers(store, b["code"]))
         try:
             await fetch_everything(client, store, f'branch {b["name"]}', listing)
         except Exception as e:
@@ -353,7 +361,7 @@ async def run_store(db: Client | None, store: Store, vendor_id: str | None,
     except Exception as e:
         log.exception("[%s] run failed", label)
         if run_id:
-            finish_run(db, run_id, error=str(e))
+            finish_run(db, run_id, error=str(e) or repr(e))
         return False
 
 

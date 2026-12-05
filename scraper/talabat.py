@@ -210,7 +210,7 @@ def main() -> int:
         return 0
     except Exception as e:
         log.exception("[%s] run failed", BRANCH["label"])
-        finish_run(db, run_id, error=str(e))
+        finish_run(db, run_id, error=str(e) or repr(e))
         return 1
 
 

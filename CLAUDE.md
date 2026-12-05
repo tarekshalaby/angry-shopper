@@ -81,21 +81,24 @@ for hours). So:
 
 ## Branches and neighbourhoods
 
-Seoudi, Spinneys, Hyper One and Metro list nearly everything as in stock unless asked about one
+Seoudi, Spinneys, Hyper One, Gourmet and Metro list nearly everything as in stock unless asked about one
 branch; prices are the same at every branch. So:
 - `scraper/branches.py` (weekly, `.github/workflows/coverage.yml`) asks each store's own "who serves
   this point?" lookup for 5 points in each of the 53 neighbourhoods in `scraper/data/neighbourhoods.json`
-  (Magento `findStore(lat,lng)`, Metro `POST /select-my-branch2`, Oscar's zone polygons) → tables
+  (Magento `findStore(lat,lng)`, Metro `POST /select-my-branch2`, Oscar's zone polygons, Gourmet's zone
+  polygons from `/ge_location/location/boundarycollection/` then `…/switch/` once per zone) → tables
   `neighbourhoods` (fixed small `id`), `branches` (fixed `bit` 0–52 per store), `coverage` (mask).
 - Scrapers ask every delivering branch what it stocks and write `products.branch_mask`; `in_stock`
-  = some delivering branch has it. Magento: `sourcecode` header, always POST (the CDNs cache GET by
-  URL and ignore the header — a GET with the header once poisoned Hyper One's cache). Metro: one
-  session per branch via `POST /choose-my-branch2` (~80 min for 21 branches).
+  = some delivering branch has it. Magento: `sourcecode` header (Gourmet ignores it and reads the
+  `context_ge_msi_source_code` cookie instead), always POST (the CDNs cache GET by URL and ignore the
+  header — a GET with the header once poisoned Hyper One's cache). Metro: one
+  session per branch via `POST /choose-my-branch2`, ~9 min each, so all 21 take over 3 h (past the
+  job limit): each run crawls the next 10 in rotation (≤ 95 min) and keeps the stored bits of the
+  rest; a failed branch keeps its old bits. Prices come from the full catalogue every run.
 - `build_catalog.py` writes `catalog.nb_any` / `nb_multi` (neighbourhood ids where 1 / 2+ stores can
   deliver); offers carry `branches` (the mask). The site's header picker sets an `area` cookie;
   `web/lib/area.ts` filters (`contains` on nb_*) and re-prices offers with BigInt masks.
-- Not mapped yet: Talabat Mart, Carrefour, Breadfast (Dokki branch, shown everywhere); Gourmet has
-  no branches. Oscar uses its zones only (its stock barely varies by zone). Store rankings on
+- Not mapped yet: Talabat Mart, Carrefour, Breadfast (Dokki branch, shown everywhere). Oscar uses its zones only (its stock barely varies by zone). Store rankings on
   /stores are still for all of Cairo.
 
 ## Database
@@ -130,6 +133,10 @@ holds the old Talabat-era schema for reference only.
 Mobile-first, bottom tab bar on phones. Pages: `/` (deals-led home), `/deals?type=gap|sale|drop`,
 `/aisles`, `/aisles/[aisle]`, `/aisles/[aisle]/[shelf]`, `/p/[num]/[slug]`, `/stores`,
 `/stores/[store]`, `/search`, `/list` (localStorage shopping list + `/api/items`), `/about`.
-All pages render per request (`force-dynamic`): there's no ISR cache on Workers.
+All pages render per request (`force-dynamic`): there's no ISR cache on Workers. Database reads go
+through Cloudflare's per-data-centre cache for 30 min (`web/lib/supabase.ts`) — crawlers spread
+over many Worker instances, and without it the free tier's 5 GB/month egress ran out. `lib/memo.ts`
+adds a per-instance layer; it must only share settled values (Workers drop a promise when the
+request that created it ends).
 Deploy: `npm --prefix web run deploy` (needs `wrangler` login; `SUPABASE_SERVICE_KEY` is a
 Worker secret, `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SITE_URL` are build-time values).

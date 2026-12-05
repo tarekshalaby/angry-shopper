@@ -5,7 +5,9 @@ Without a branch, Metro lists every product it carries anywhere. With a branch c
 cookie set by POST /choose-my-branch2) it lists only what that branch has, at the same prices. So
 after the full catalogue we crawl each branch that serves one of our neighbourhoods (the
 `branches` table, filled by branches.py) and record products.branch_mask: bit i = the branch with
-bit i lists it. A product counts as in stock when at least one of those branches has it.
+bit i lists it. A product counts as in stock when at least one of those branches has it. Crawling
+every branch takes over 3 hours, so each run crawls the next few (see BRANCH_MINUTES) and keeps the
+stored stock for the others; prices come from the full catalogue every run.
 
 Usage:
     python scraper/metro.py [--dry-run]
@@ -18,13 +20,14 @@ import logging
 import os
 import re
 import sys
+import time
 from typing import Any
 
 import httpx
 from dotenv import load_dotenv
 from supabase import create_client
 
-from store_db import finish_run, save_products, start_run
+from store_db import fetch_all as fetch_rows, finish_run, save_products, start_run
 
 load_dotenv()
 
@@ -38,7 +41,8 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 
 BASE_URL = "https://www.metro-markets.com"
 REQUEST_DELAY = 1.5
-MAX_RETRIES = 3
+MAX_RETRIES = 5
+TIMEOUT = 60      # Metro sometimes takes over 30 s to answer
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
                   "(KHTML, like Gecko) Chrome/130.0 Safari/537.36",
@@ -104,7 +108,7 @@ async def fetch(client: httpx.AsyncClient, url: str, page: int) -> str:
         except httpx.HTTPError as e:
             if attempt == MAX_RETRIES:
                 raise
-            log.warning("[METRO] %s page %d failed (%s), retry %d", url, page, e, attempt)
+            log.warning("[METRO] %s page %d failed (%r), retry %d", url, page, e, attempt)
             await asyncio.sleep(5 * attempt)
     raise AssertionError("unreachable")
 
@@ -129,44 +133,103 @@ async def crawl(client: httpx.AsyncClient, products: dict[str, dict[str, Any]], 
 
 
 async def choose_branch(client: httpx.AsyncClient, branch_id: str) -> None:
-    await asyncio.sleep(REQUEST_DELAY)
-    page = (await client.get(f"{BASE_URL}/select-my-branch")).text
-    m = re.search(r'name="_token" value="([^"]+)"', page)
-    if not m:
-        raise RuntimeError("Metro branch page has no form token")
-    await asyncio.sleep(REQUEST_DELAY)
-    r = await client.post(f"{BASE_URL}/choose-my-branch2", data={"_token": m.group(1), "override": "1", "branchId": branch_id})
-    r.raise_for_status()
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            await asyncio.sleep(REQUEST_DELAY)
+            page = (await client.get(f"{BASE_URL}/select-my-branch")).text
+            m = re.search(r'name="_token" value="([^"]+)"', page)
+            if not m:
+                raise RuntimeError("Metro branch page has no form token")
+            await asyncio.sleep(REQUEST_DELAY)
+            r = await client.post(f"{BASE_URL}/choose-my-branch2",
+                                  data={"_token": m.group(1), "override": "1", "branchId": branch_id})
+            r.raise_for_status()
+            return
+        except (httpx.HTTPError, RuntimeError) as e:
+            if attempt == MAX_RETRIES:
+                raise
+            log.warning("[METRO] choosing branch %s failed (%r), retry %d", branch_id, e, attempt)
+            await asyncio.sleep(5 * attempt)
 
 
-async def fetch_all(branches: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+# Each branch takes ~9 minutes to crawl, and there are ~21: all of them would take over 3 hours, past
+# the job's time limit. So each run crawls the branches for at most BRANCH_MINUTES, starting where
+# the rotation says, and keeps the last known stock for the rest. Twice a day, every branch is
+# refreshed about once a day.
+BRANCH_MINUTES = 95
+BRANCHES_PER_RUN = 10
+
+
+def rotation(branches: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The branches in this run's order: each half-day slot starts BRANCHES_PER_RUN further on."""
+    if not branches:
+        return []
+    start = (int(time.time() // 43_200) * BRANCHES_PER_RUN) % len(branches)
+    return branches[start:] + branches[:start]
+
+
+async def crawl_branch(b: dict[str, Any], catalogue_size: int) -> dict[str, dict[str, Any]]:
+    seen: dict[str, dict[str, Any]] = {}
+    # A fresh session per branch: the chosen branch lives in the session cookie.
+    async with httpx.AsyncClient(headers=HEADERS, timeout=TIMEOUT, follow_redirects=True) as client:
+        await choose_branch(client, b["code"])
+        await crawl(client, seen, f'METRO {b["name"]}')
+    # Choosing a branch that didn't take would show the whole catalogue; an empty listing is a
+    # branch that isn't selling online right now (Roxi, Nov 2026), so nothing is in stock there.
+    if len(seen) >= catalogue_size:
+        raise RuntimeError(f'branch {b["name"]} lists the whole catalogue; branch choice failed?')
+    if not seen:
+        log.warning("[METRO] branch %s lists no products; counting nothing in stock there", b["name"])
+    return seen
+
+
+async def fetch_all(branches: list[dict[str, Any]] | None = None,
+                    old_masks: dict[str, int] | None = None) -> list[dict[str, Any]]:
+    """
+    The whole catalogue, and with branches, each product's branch_mask: bits of the branches crawled
+    this run come from what they list now, the other bits from old_masks (the stored masks).
+    """
     products: dict[str, dict[str, Any]] = {}
-    async with httpx.AsyncClient(headers=HEADERS, timeout=30, follow_redirects=True) as client:
+    async with httpx.AsyncClient(headers=HEADERS, timeout=TIMEOUT, follow_redirects=True) as client:
         await crawl(client, products)
     log.info("[METRO] fetched %d products", len(products))
-    if branches:
-        masks: dict[str, int] = {}
-        for b in branches:
-            seen: dict[str, dict[str, Any]] = {}
-            # A fresh session per branch: the chosen branch lives in the session cookie.
-            async with httpx.AsyncClient(headers=HEADERS, timeout=30, follow_redirects=True) as client:
-                await choose_branch(client, b["code"])
-                await crawl(client, seen, f'METRO {b["name"]}')
-            # Choosing a branch that didn't take would show the whole catalogue; an empty listing is
-            # a branch that isn't selling online right now (Roxi, Nov 2026), so nothing is in stock there.
-            if len(seen) >= len(products):
-                raise RuntimeError(f'branch {b["name"]} lists the whole catalogue; branch choice failed?')
-            if not seen:
-                log.warning("[METRO] branch %s lists no products; counting nothing in stock there", b["name"])
-            for sku, item in seen.items():
-                masks[sku] = masks.get(sku, 0) | (1 << b["bit"])
-                products.setdefault(sku, item)
-            log.info("[METRO] branch %s: %d products", b["name"], len(seen))
-        for sku, p in products.items():
-            p["branch_mask"] = masks.get(sku, 0)
-            p["in_stock"] = p["branch_mask"] != 0
-        log.info("[METRO] %d of %d products at one of %d branches",
-                 sum(1 for p in products.values() if p["in_stock"]), len(products), len(branches))
+    if not branches:
+        return list(products.values())
+
+    deadline = time.monotonic() + BRANCH_MINUTES * 60
+    crawled_bits = 0
+    found: dict[str, int] = {}
+    done: list[str] = []
+    for b in rotation(branches)[:BRANCHES_PER_RUN]:
+        if time.monotonic() > deadline:
+            log.info("[METRO] branch time is up; the rest keep their last known stock")
+            break
+        try:
+            seen = await crawl_branch(b, len(products))
+        except Exception as e:
+            # A partial crawl would mark products out of stock there: keep the old stock instead.
+            log.error("[METRO] branch %s failed, keeping its last known stock: %r", b["name"], e)
+            continue
+        crawled_bits |= 1 << b["bit"]
+        done.append(b["name"])
+        for sku, item in seen.items():
+            found[sku] = found.get(sku, 0) | (1 << b["bit"])
+            products.setdefault(sku, item)
+        log.info("[METRO] branch %s: %d products", b["name"], len(seen))
+
+    old_masks = old_masks or {}
+    if not crawled_bits and not any(old_masks.values()):
+        # No branch's stock known at all (every crawl failed before any succeeded): leave branch
+        # stock unset, which the site reads as "wherever Metro delivers", rather than mark
+        # everything out of stock.
+        log.error("[METRO] no branch stock known; leaving stock per branch unset this run")
+        return list(products.values())
+    for sku, p in products.items():
+        p["branch_mask"] = (old_masks.get(sku, 0) & ~crawled_bits) | found.get(sku, 0)
+        p["in_stock"] = p["branch_mask"] != 0
+    log.info("[METRO] crawled %d of %d branches (%s); %d of %d products at one of them",
+             len(done), len(branches), ", ".join(done) or "none",
+             sum(1 for p in products.values() if p["in_stock"]), len(products))
     return list(products.values())
 
 
@@ -185,14 +248,17 @@ def main() -> int:
     if args.max_branches:
         branches = branches[:args.max_branches]
 
+    old_masks = {r["sku"]: r["branch_mask"] or 0
+                 for r in fetch_rows(db, "products", "id,sku,branch_mask", vendor_id=("eq", vendor_id))}
+
     if args.dry_run:
-        items = asyncio.run(fetch_all(branches))
+        items = asyncio.run(fetch_all(branches, old_masks))
         log.info("[METRO] dry run: %d products, %d in stock", len(items), sum(1 for i in items if i.get("in_stock")))
         return 0
 
     run_id = start_run(db, vendor_id)
     try:
-        items = asyncio.run(fetch_all(branches))
+        items = asyncio.run(fetch_all(branches, old_masks))
         if not items:
             raise RuntimeError("no products fetched")
         changes = save_products(db, "METRO", vendor_id, items)
@@ -200,7 +266,7 @@ def main() -> int:
         return 0
     except Exception as e:
         log.exception("[METRO] run failed")
-        finish_run(db, run_id, error=str(e))
+        finish_run(db, run_id, error=str(e) or repr(e))
         return 1
 
 

@@ -1,7 +1,7 @@
 import 'server-only'
 import { cookies } from 'next/headers'
 import { memo } from './memo'
-import { db } from './supabase'
+import { db, NotReadyError } from './db'
 import type { Item, Offer } from './item'
 import type { StoreSlug } from './stores'
 
@@ -28,26 +28,25 @@ export type Area = Neighbourhood & {
 const MIN = 60_000
 
 export const getNeighbourhoods = memo('neighbourhoods', 60 * MIN, async (): Promise<Neighbourhood[]> => {
-  const { data, error } = await db.from('neighbourhoods').select('id,slug,name,name_ar,zone,lat,lon').not('id', 'is', null).order('name')
-  if (error) throw error
-  return (data ?? []) as Neighbourhood[]
+  const { results } = await db()
+    .prepare('select id, slug, name, name_ar, zone, lat, lon from neighbourhoods order by name')
+    .all<Neighbourhood>()
+  // Empty only before the first sync: throwing keeps memo from caching "no neighbourhoods".
+  if (!results.length) throw new NotReadyError()
+  return results
 })
 
 /** Every store with branch coverage, and each neighbourhood's masks. */
 const getCoverage = memo('coverage', 60 * MIN, async () => {
-  const [{ data: rows, error }, { data: vendors }] = await Promise.all([
-    db.from('coverage').select('neighbourhood,vendor_id,branch_mask'),
-    db.from('vendors').select('id,slug'),
-  ])
-  if (error) throw error
-  const slugOf = new Map((vendors ?? []).map(v => [v.id as string, v.slug as StoreSlug]))
+  const { results } = await db()
+    .prepare('select neighbourhood, vendor, branch_mask from coverage')
+    .all<{ neighbourhood: string; vendor: StoreSlug; branch_mask: string }>()
+  if (!results.length) throw new NotReadyError()
   const tracked = new Set<StoreSlug>()
   const byArea: Record<string, Partial<Record<StoreSlug, string>>> = {}
-  for (const r of rows ?? []) {
-    const v = slugOf.get(r.vendor_id)
-    if (!v) continue
-    tracked.add(v)
-    ;(byArea[r.neighbourhood] ??= {})[v] = String(r.branch_mask)
+  for (const r of results) {
+    tracked.add(r.vendor)
+    ;(byArea[r.neighbourhood] ??= {})[r.vendor] = String(r.branch_mask)
   }
   return { tracked: [...tracked], byArea }
 })

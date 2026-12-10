@@ -1,32 +1,41 @@
 import 'server-only'
 import { cache } from 'react'
 import { getArea, localize, trackedStores, type Area } from './area'
+import { db, NotReadyError } from './db'
 import { memo } from './memo'
-import { db } from './supabase'
 import type { StoreSlug } from './stores'
 import type { Aisle, Deal, Filters, Item, Overview, Sort, StoreStat } from './item'
 
 const COLUMNS =
-  'key,num,slug,title,brand,image_url,aisle,shelf,size_label,vendors,n_stores,best_price,' +
-  'best_vendor,max_price,saving,saving_pct,unit_price,unit,sale_pct,sale_vendor,drop_pct,' +
-  'drop_amount,drop_vendor,drop_at,rise_pct,rise_at,offers,first_seen_at'
+  'key, num, slug, title, brand, image_url, aisle, shelf, size_label, vendors, n_stores, best_price, ' +
+  'best_vendor, max_price, saving, saving_pct, unit_price, unit, sale_pct, sale_vendor, drop_pct, ' +
+  'drop_amount, drop_vendor, drop_at, rise_pct, rise_at, offers, first_seen_at'
+
+type Row = Omit<Item, 'vendors' | 'offers'> & { vendors: string; offers: string }
+
+function toItem(r: Row): Item {
+  return { ...r, vendors: JSON.parse(r.vendors), offers: JSON.parse(r.offers) }
+}
+
+async function select(sql: string, ...params: unknown[]): Promise<Item[]> {
+  const { results } = await db().prepare(`select ${COLUMNS} from catalog ${sql}`).bind(...params).all<Row>()
+  return results.map(toItem)
+}
+
+async function stat<T>(key: string): Promise<T> {
+  const row = await db().prepare('select value from site_stats where key = ?').bind(key).first<{ value: string }>()
+  if (!row) throw new NotReadyError()
+  return JSON.parse(row.value) as T
+}
 
 
 // ── Site-wide data ────────────────────────────────────────────────────────────
 
 const MIN = 60_000
 
-export const getOverview = cache(memo('overview', 30 * MIN, async (): Promise<Overview> => {
-  const { data, error } = await db.from('site_stats').select('value').eq('key', 'overview').single()
-  if (error) throw error
-  return data.value as Overview
-}))
+export const getOverview = cache(memo('overview', 10 * MIN, () => stat<Overview>('overview')))
 
-export const getStoreStats = cache(memo('stores', 30 * MIN, async (): Promise<Record<StoreSlug, StoreStat>> => {
-  const { data, error } = await db.from('site_stats').select('value').eq('key', 'stores').single()
-  if (error) throw error
-  return data.value as Record<StoreSlug, StoreStat>
-}))
+export const getStoreStats = cache(memo('stores', 10 * MIN, () => stat<Record<StoreSlug, StoreStat>>('stores')))
 
 export async function getAisle(slug: string): Promise<Aisle | undefined> {
   return (await getOverview()).taxonomy.find(a => a.slug === slug)
@@ -69,49 +78,57 @@ export async function localizeItem(item: Item): Promise<{ item: Item; area: Area
 const queryItems = memo('list', 10 * MIN, async (f: Filters): Promise<{ items: Item[]; total: number }> => {
   const limit = f.limit ?? 36
   const offset = f.offset ?? 0
-  let q = db.from('catalog').select(COLUMNS, { count: 'exact' })
+  const where: string[] = []
+  const params: unknown[] = []
+  const add = (clause: string, ...values: unknown[]) => { where.push(clause); params.push(...values) }
 
   // Neighbourhood: comparisons need two stores there, everything else one.
-  if (f.area != null) q = q.contains(f.compare || f.deal === 'gap' ? 'nb_multi' : 'nb_any', [f.area])
-
-  if (f.aisle) q = q.eq('aisle', f.aisle)
-  if (f.shelf) q = q.eq('shelf', f.shelf)
-  if (f.store) q = q.contains('vendors', [f.store])
-  if (f.compare) q = q.gte('n_stores', 2)
-  for (const word of searchWords(f.q)) q = q.ilike('title', `%${word}%`)
+  if (f.area != null) {
+    const col = f.compare || f.deal === 'gap' ? 'nb_multi' : 'nb_any'
+    add(`exists (select 1 from json_each(${col}) where value = ?)`, f.area)
+  }
+  if (f.aisle) add('aisle = ?', f.aisle)
+  if (f.shelf) add('shelf = ?', f.shelf)
+  if (f.store) add('exists (select 1 from json_each(vendors) where value = ?)', f.store)
+  if (f.compare) add('n_stores >= 2')
+  for (const word of searchWords(f.q)) add('title like ?', `%${word}%`)
 
   // Scores are only set for deals that pass the sanity checks in build_catalog.py.
   if (f.deal === 'gap') {
-    q = q.gt('gap_score', 0)
-    if (f.store) q = q.eq('best_vendor', f.store)
+    add('gap_score > 0')
+    if (f.store) add('best_vendor = ?', f.store)
   } else if (f.deal === 'sale') {
-    q = q.gt('sale_score', 0)
-    if (f.store) q = q.eq('sale_vendor', f.store)
+    add('sale_score > 0')
+    if (f.store) add('sale_vendor = ?', f.store)
   } else if (f.deal === 'drop') {
-    q = q.gt('drop_score', 0)
-    if (f.store) q = q.eq('drop_vendor', f.store)
+    add('drop_score > 0')
+    if (f.store) add('drop_vendor = ?', f.store)
   }
 
-  const sort = f.sort ?? defaultSort(f.deal)
-  switch (sort) {
+  let order: string
+  switch (f.sort ?? defaultSort(f.deal)) {
     case 'best':
-      q = q.order(f.deal === 'sale' ? 'sale_score' : f.deal === 'drop' ? 'drop_score' : 'gap_score', { ascending: false })
+      order = `${f.deal === 'sale' ? 'sale_score' : f.deal === 'drop' ? 'drop_score' : 'gap_score'} desc`
       break
-    case 'saving': q = q.order('saving', { ascending: false }).order('saving_pct', { ascending: false }); break
-    case 'discount': q = q.order('sale_pct', { ascending: false }); break
-    case 'drop': q = q.order('drop_pct', { ascending: false }); break
-    case 'price': q = q.order('best_price', { ascending: true }); break
-    case 'unit': q = q.order('unit_price', { ascending: true, nullsFirst: false }); break
-    case 'az': q = q.order('title', { ascending: true }); break
-    default:
-      q = q.order('n_stores', { ascending: false }).order('gap_score', { ascending: false })
-        .order('sale_score', { ascending: false })
+    case 'saving': order = 'saving desc, saving_pct desc'; break
+    case 'discount': order = 'sale_pct desc'; break
+    case 'drop': order = 'drop_pct desc'; break
+    case 'price': order = 'best_price asc'; break
+    case 'unit': order = 'unit_price is null, unit_price asc'; break
+    case 'az': order = 'title asc'; break
+    default: order = 'n_stores desc, gap_score desc, sale_score desc'
   }
-  q = q.order('key').range(offset, offset + limit - 1)
 
-  const { data, count, error } = await q
-  if (error) throw error
-  return { items: (data ?? []) as unknown as Item[], total: count ?? 0 }
+  const filter = where.length ? `where ${where.join(' and ')}` : ''
+  const [rows, count] = await db().batch([
+    db().prepare(`select ${COLUMNS} from catalog ${filter} order by ${order}, key limit ? offset ?`)
+      .bind(...params, limit, offset),
+    db().prepare(`select count(*) as n from catalog ${filter}`).bind(...params),
+  ])
+  return {
+    items: (rows.results as Row[]).map(toItem),
+    total: (count.results[0] as { n: number } | undefined)?.n ?? 0,
+  }
 })
 
 export function defaultSort(deal?: Deal): Sort {
@@ -148,19 +165,21 @@ export async function dealShelf(deal: Deal, take = 12, store?: StoreSlug): Promi
 
 /** Resolve any product number (anchor or member) to its catalog item. */
 export const getItem = memo('item', 10 * MIN, async (num: number): Promise<Item | null> => {
-  const { data } = await db.from('catalog').select(COLUMNS).eq('num', num).maybeSingle()
-  if (data) return data as unknown as Item
-  const { data: product } = await db.from('products').select('group_id').eq('num', num).maybeSingle()
-  if (!product?.group_id) return null
-  const { data: grouped } = await db.from('catalog').select(COLUMNS).eq('key', product.group_id).maybeSingle()
-  return (grouped as unknown as Item) ?? null
+  const [item] = await select('where num = ?', num)
+  if (item) return item
+  const [grouped] = await select('where key = (select key from product_groups where num = ?)', num)
+  if (grouped) return grouped
+  // Before the first sync every product is missing: fail as "not ready", not as a 404 that
+  // tells search engines the page is gone.
+  await getOverview()
+  return null
 })
 
 export async function getItemsByNums(nums: number[]): Promise<Item[]> {
   if (!nums.length) return []
-  const { data } = await db.from('catalog').select(COLUMNS).in('num', nums.slice(0, 200))
-  const found = (data ?? []) as unknown as Item[]
-  const missing = nums.filter(n => !found.some(i => i.num === n))
+  const wanted = nums.slice(0, 200)
+  const found = await select('where num in (select value from json_each(?))', JSON.stringify(wanted))
+  const missing = wanted.filter(n => !found.some(i => i.num === n))
   const resolved = await Promise.all(missing.slice(0, 50).map(getItem))
   // A shopping list keeps every item, but prices and the cheapest store are for the shopper's area.
   return localizeAll([...found, ...resolved.filter((i): i is Item => !!i)], await getArea())
@@ -171,34 +190,25 @@ export type HistoryPoint = { vendor: StoreSlug; price: number; at: string }
 export async function getHistory(item: Item, days = 90): Promise<HistoryPoint[]> {
   const since = new Date(Date.now() - days * 86_400_000).toISOString()
   const vendorOf = new Map(item.offers.map(o => [o.product_id, o.vendor]))
-  const { data } = await db
-    .from('price_history')
-    .select('product_id,price,scraped_at')
-    .in('product_id', [...vendorOf.keys()])
-    .gte('scraped_at', since)
-    .order('scraped_at', { ascending: true })
-  return (data ?? []).map(r => ({
-    vendor: vendorOf.get(r.product_id)!,
-    price: Number(r.price),
-    at: r.scraped_at,
-  }))
+  const { results } = await db()
+    .prepare(
+      'select product_id, price, scraped_at from price_history ' +
+      'where product_id in (select value from json_each(?)) and scraped_at >= ? order by scraped_at',
+    )
+    .bind(JSON.stringify([...vendorOf.keys()]), since)
+    .all<{ product_id: string; price: number; scraped_at: string }>()
+  return results.map(r => ({ vendor: vendorOf.get(r.product_id)!, price: Number(r.price), at: r.scraped_at }))
 }
 
 /** Same shelf, same unit, noticeably cheaper per kg / L / piece. */
 export async function getCheaperAlternatives(item: Item, take = 10): Promise<Item[]> {
   if (item.unit_price == null || !item.unit) return []
-  const { data } = await db
-    .from('catalog')
-    .select(COLUMNS)
-    .eq('shelf', item.shelf)
-    .eq('unit', item.unit)
-    .neq('key', item.key)
-    .lt('unit_price', item.unit_price * 0.9)
-    .gt('unit_price', item.unit_price * 0.2)
-    .order('n_stores', { ascending: false })
-    .order('unit_price', { ascending: true })
-    .limit(take * 2)
-  return inArea((data ?? []) as unknown as Item[], take)
+  const items = await select(
+    'where shelf = ? and unit = ? and key != ? and unit_price < ? and unit_price > ? ' +
+    'order by n_stores desc, unit_price asc limit ?',
+    item.shelf, item.unit, item.key, item.unit_price * 0.9, item.unit_price * 0.2, take * 2,
+  )
+  return inArea(items, take)
 }
 
 /** Keep the items the shopper can get in their neighbourhood, priced for it. */
@@ -208,13 +218,9 @@ async function inArea(items: Item[], take: number): Promise<Item[]> {
 }
 
 export async function getShelfNeighbours(item: Item, take = 12): Promise<Item[]> {
-  const { data } = await db
-    .from('catalog')
-    .select(COLUMNS)
-    .eq('shelf', item.shelf)
-    .neq('key', item.key)
-    .gte('n_stores', 2)
-    .order('saving', { ascending: false })
-    .limit(take * 2)
-  return inArea((data ?? []) as unknown as Item[], take)
+  const items = await select(
+    'where shelf = ? and key != ? and n_stores >= 2 order by saving desc limit ?',
+    item.shelf, item.key, take * 2,
+  )
+  return inArea(items, take)
 }

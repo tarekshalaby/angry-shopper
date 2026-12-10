@@ -43,6 +43,8 @@ jobs:
           wait $oscar || status=1
           exit $status
 
-      - name: Build catalog (classify, link stores, deals, stats)
+      - name: Build catalog and update the website (classify, link stores, deals, stats)
         if: always()
+        env:
+          SITE_SYNC_TOKEN: ${{ secrets.SITE_SYNC_TOKEN }}
         run: python scraper/build_catalog.py

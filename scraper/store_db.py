@@ -8,6 +8,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Callable
 
 import httpx
+from postgrest import ReturnMethod
 from postgrest.exceptions import APIError
 from supabase import Client
 
@@ -122,10 +123,24 @@ def split_on_timeout(write: Callable[[list[dict[str, Any]]], list[Any]],
         return split_on_timeout(write, rows[:mid]) + split_on_timeout(write, rows[mid:])
 
 
-def upsert_products(db: Client, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return split_on_timeout(
-        lambda batch: db.table("products").upsert(batch, on_conflict="vendor_id,sku").execute().data, rows
+def upsert_products(db: Client, rows: list[dict[str, Any]]) -> None:
+    # returning=minimal: echoing every written row back cost database egress for nothing.
+    split_on_timeout(
+        lambda batch: [db.table("products").upsert(batch, on_conflict="vendor_id,sku",
+                                                   returning=ReturnMethod.minimal).execute()],
+        rows,
     )
+
+
+def product_ids(db: Client, vendor_id: str, skus: list[str]) -> dict[str, str]:
+    """sku → products.id for products just inserted."""
+    out: dict[str, str] = {}
+    for start in range(0, len(skus), ID_CHUNK):
+        chunk = skus[start:start + ID_CHUNK]
+        rows = with_retries(lambda: db.table("products").select("id,sku").eq("vendor_id", vendor_id)
+                            .in_("sku", chunk).execute().data)
+        out.update({r["sku"]: r["id"] for r in rows})
+    return out
 
 
 def save_products(db: Client, label: str, vendor_id: str, items: list[dict[str, Any]]) -> int:
@@ -149,8 +164,8 @@ def save_products(db: Client, label: str, vendor_id: str, items: list[dict[str, 
     sku_to_id = {sku: r["id"] for sku, r in existing.items()}
     rows = [{**i, "vendor_id": vendor_id, "last_seen_at": now, "delisted_at": None} for i in to_write]
     for start in range(0, len(rows), DB_BATCH):
-        for r in upsert_products(db, rows[start:start + DB_BATCH]):
-            sku_to_id[r["sku"]] = r["id"]
+        upsert_products(db, rows[start:start + DB_BATCH])
+    sku_to_id.update(product_ids(db, vendor_id, [i["sku"] for i in to_write if i["sku"] not in sku_to_id]))
 
     history = [
         {
@@ -164,7 +179,7 @@ def save_products(db: Client, label: str, vendor_id: str, items: list[dict[str, 
     ]
     for start in range(0, len(history), DB_BATCH):
         batch = history[start:start + DB_BATCH]
-        with_retries(lambda: db.table("price_history").insert(batch).execute())
+        with_retries(lambda: db.table("price_history").insert(batch, returning=ReturnMethod.minimal).execute())
 
     seen = {i["sku"] for i in items}
     listed = [r for r in existing.values() if not r["delisted_at"]]

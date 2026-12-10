@@ -1,6 +1,6 @@
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
-	"main": ".open-next/worker.js",
+	"main": "worker.ts",
 	"name": "angry-shopper",
 	"compatibility_date": "2026-11-01",
 	"compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
@@ -18,9 +18,18 @@
 		{ "pattern": "theangryshopper.com", "custom_domain": true },
 		{ "pattern": "www.theangryshopper.com", "custom_domain": true }
 	],
+	// The site reads only this database; build_catalog.py fills it through /api/sync.
+	// Schema: migrations/ (`npx wrangler d1 migrations apply angry-shopper --remote`).
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "angry-shopper",
+			"database_id": "6c2e93b5-9d8f-4923-8619-3e13d8ea4b67"
+		}
+	],
 	"vars": {
-		"NEXT_PUBLIC_SUPABASE_URL": "https://ccqcgcdcsnyzklfyoxec.supabase.co",
 		"NEXT_PUBLIC_SITE_URL": "https://theangryshopper.com"
 	}
-	// SUPABASE_SERVICE_KEY is a secret: `npx wrangler secret put SUPABASE_SERVICE_KEY`
+	// SYNC_TOKEN is a secret (`npx wrangler secret put SYNC_TOKEN`), shared with the
+	// SITE_SYNC_TOKEN repo secret the scrape workflow uses to push data.
 }

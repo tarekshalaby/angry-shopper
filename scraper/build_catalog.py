@@ -5,7 +5,9 @@ Builds everything the website reads, from the raw scraped products:
   2. Link the same product across stores: barcode matches first, then strict title
      matches. Groups are merged greedily, strongest evidence first, and a group may
      never hold two products from one store or prices more than ~2x apart.
-  3. Write one `catalog` row per comparable item, plus store comparison stats.
+  3. Build one catalog row per comparable item, plus store comparison stats, and push what
+     changed to the website's own database (site_sync.py → Cloudflare D1). Supabase keeps only
+     the derived product columns and the daily store index; the site never reads it.
 
 Usage:
     python scraper/build_catalog.py [--dry-run]
@@ -27,13 +29,15 @@ from statistics import mean
 from typing import Any
 
 from dotenv import load_dotenv
+from postgrest import ReturnMethod
 from supabase import Client, create_client
 
 from parse import (
     NOISE, Size, clean_title, jaccard, name_tokens, other_numbers, parse_size,
     sizes_compatible, unit_price,
 )
-from store_db import fetch_all, split_on_timeout, with_retries
+import site_sync
+from store_db import fetch_all, split_on_timeout
 from taxonomy import AISLES, STRICT_AISLES, ShelfModel, classify, fallback_rules
 
 load_dotenv()
@@ -54,7 +58,6 @@ NON_FOOD_AISLES = {"household", "beauty", "baby", "pets"}
 BARCODE_PRICE_RATIO = 2.2
 TITLE_PRICE_RATIO = 1.6
 TITLE_MIN_JACCARD = 0.75
-BATCH = 250
 ATTR_BATCH = 1000
 
 # Preferred source for display titles/images: stores with clean, consistently cased names.
@@ -515,12 +518,18 @@ def store_stats(rows: list[dict[str, Any]], vendors: list[str]) -> dict[str, Any
     return stats
 
 
-def last_scrape(db: Client) -> str | None:
+def store_freshness(db: Client, vendors: dict[str, str]) -> dict[str, str]:
+    """store slug → when its last successful scrape finished (for the site's health check)."""
     rows = (
-        db.table("scrape_runs").select("finished_at").eq("status", "done")
-        .order("finished_at", desc=True).limit(1).execute().data
+        db.table("scrape_runs").select("vendor_id,finished_at").eq("status", "done")
+        .order("finished_at", desc=True).limit(500).execute().data
     )
-    return rows[0]["finished_at"] if rows else None
+    out: dict[str, str] = {}
+    for r in rows:
+        v = vendors.get(r["vendor_id"])
+        if v and v not in out:
+            out[v] = r["finished_at"]
+    return out
 
 
 # ── main ──────────────────────────────────────────────────────────────────────
@@ -591,6 +600,7 @@ def main() -> int:
     log.info("Neighbourhoods: %d, stores with branch coverage: %s", len(coverage), ", ".join(sorted(tracked)) or "none")
 
     stats = store_stats(rows, sorted(set(vendors.values())))
+    freshness = store_freshness(db, vendors)
     aisle_counts: dict[str, Any] = defaultdict(lambda: {"total": 0, "compare": 0, "shelves": Counter()})
     for r in rows:
         a = aisle_counts[r["aisle"]]
@@ -604,7 +614,7 @@ def main() -> int:
         "on_sale": sum(1 for r in rows if r["sale_pct"] >= 10),
         "drops": sum(1 for r in rows if r["drop_pct"] > 0),
         "rises": sum(1 for r in rows if r["rise_pct"] > 0),
-        "checked_at": last_scrape(db) or built_at,
+        "checked_at": max(freshness.values(), default=built_at),
         "built_at": built_at,
         "taxonomy": [
             {
@@ -626,6 +636,25 @@ def main() -> int:
         return 0
 
     group_of = {m.id: min(g, key=lambda x: x.num).id for g in groups for m in g}
+    # The website's copy (Cloudflare D1): only rows whose content changed are sent.
+    for r in rows:
+        content = {k: v for k, v in r.items() if k != "built_at"}
+        r["content_hash"] = hashlib.sha1(json.dumps(content, sort_keys=True, default=str).encode()).hexdigest()
+    listed = {r["key"] for r in rows}
+    product_groups = {m.num: group_of[m.id] for g in groups for m in g if group_of[m.id] in listed}
+    synced = True
+    if site := site_sync.connect():
+        try:
+            site_sync.push(site, db, vendors, rows, product_groups, {
+                "overview": overview,
+                "stores": stats,
+                "freshness": {"synced_at": datetime.now(timezone.utc).isoformat(), "stores": freshness},
+            })
+        except Exception:
+            # Keep going: the next run's diff repairs a half-finished push.
+            log.exception("Pushing to the website failed; it keeps showing the previous data")
+            synced = False
+
     # Only products whose aisle, size or group changed: an UPDATE rewrites the row even
     # when nothing differs, and 65k of those a run eats the free tier's disk budget.
     attrs = [
@@ -642,30 +671,6 @@ def main() -> int:
         )
     log.info("Updated attributes for %d of %d products", len(attrs), len(items))
 
-    # Only rewrite catalog rows whose content changed; drop rows for items that are gone.
-    for r in rows:
-        content = {k: v for k, v in r.items() if k != "built_at"}
-        r["content_hash"] = hashlib.sha1(json.dumps(content, sort_keys=True, default=str).encode()).hexdigest()
-    existing = {r["key"]: r["content_hash"] for r in fetch_all(db, "catalog", "key,content_hash", key="key")}
-    changed = [r for r in rows if existing.get(r["key"]) != r["content_hash"]]
-    for start in range(0, len(changed), BATCH):
-        split_on_timeout(
-            lambda batch: [db.table("catalog").upsert(batch, on_conflict="key").execute()],
-            changed[start:start + BATCH],
-        )
-    keep = {r["key"] for r in rows}
-    stale = [k for k in existing if k not in keep]
-    for start in range(0, len(stale), 150):
-        chunk = stale[start:start + 150]
-        with_retries(lambda: db.table("catalog").delete().in_("key", chunk).execute())
-    log.info("Catalog: %d rows written, %d removed, %d unchanged",
-             len(changed), len(stale), len(rows) - len(changed))
-
-    db.table("site_stats").upsert([
-        {"key": "overview", "value": overview, "updated_at": built_at},
-        {"key": "stores", "value": stats, "updated_at": built_at},
-    ]).execute()
-
     today = now.date().isoformat()
     index_rows = []
     for v, s in stats.items():
@@ -676,9 +681,10 @@ def main() -> int:
             index_rows.append({"day": today, "vendor": v, "aisle": aisle, "premium": a["premium"],
                                "cheapest_share": a["cheapest_share"], "n": a["n"]})
     if index_rows:
-        db.table("store_index").upsert(index_rows, on_conflict="day,vendor,aisle").execute()
+        db.table("store_index").upsert(index_rows, on_conflict="day,vendor,aisle",
+                                       returning=ReturnMethod.minimal).execute()
     log.info("Wrote stats for %d stores", len(stats))
-    return 0
+    return 0 if synced else 1
 
 
 if __name__ == "__main__":

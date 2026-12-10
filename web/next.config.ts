@@ -1,4 +1,8 @@
 import type { NextConfig } from "next";
+import { initOpenNextCloudflareForDev } from "@opennextjs/cloudflare";
+
+// `next dev` gets the Worker bindings (the D1 database DB) from a local Wrangler environment.
+initOpenNextCloudflareForDev();
 
 const nextConfig: NextConfig = {
   async redirects() {

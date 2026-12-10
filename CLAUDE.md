@@ -12,7 +12,8 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
 | Scrapers | Python 3.12, `httpx` (async), `supabase-py` |
 | Database | Supabase free tier (PostgreSQL), project ref `ccqcgcdcsnyzklfyoxec` |
 | Schedule | GitHub Actions, 03:00 and 15:00 UTC (`.github/workflows/scrape.yml`); repo is public, so minutes are free |
-| Frontend | Next.js 16 App Router in `web/`, deployed to Cloudflare Workers via OpenNext |
+| Frontend | Next.js 16 App Router in `web/`, deployed to Cloudflare Workers via OpenNext; reads only its own Cloudflare D1 database (`angry-shopper`), never Supabase |
+| Monitoring | `.github/workflows/health.yml` (11:00 and 23:00 UTC): opens a `site-health` issue while prices or a store are stale |
 
 ---
 
@@ -53,7 +54,8 @@ scraper/talabat.py        → Talabat Mart (one branch), then Carrefour (`--stor
 scraper/breadfast.py      → Breadfast (one dark store)
 scraper/oscar.py          → Oscar (chain-wide prices)
 scraper/branches.py       → (weekly) which branch serves each neighbourhood → `branches`, `coverage`
-scraper/build_catalog.py  → classify, link stores, deals, stats → `catalog` + `site_stats`
+scraper/build_catalog.py  → classify, link stores, deals, stats → pushed to the site's D1 (site_sync.py)
+scraper/health.py         → is the site's data fresh? (health.yml)
 ```
 - `store_db.py`: shared upsert / change-only price history.
 - `parse.py`: pack size, pack count, unit price, name tokens from titles.
@@ -74,7 +76,9 @@ for hours). So:
   SQL and Python formulas in sync); products a store stops listing get
   `delisted_at` (skipped if a scrape saw < 90% of the listed products).
 - `price_history` gets a row only for new products or price changes.
-- `catalog` rows carry `content_hash`; only changed rows are upserted, vanished keys deleted.
+- Writes use `returning=minimal` (echoed rows count as egress); new product ids are looked up by sku.
+- The catalog lives only in the site's D1 (Supabase's `catalog` / `site_stats` tables are no longer
+  written). Rows carry `content_hash`; site_sync.py diffs against what D1 holds and sends only changes.
 - build_catalog writes product aisle/size/group only for products where they changed.
 - All reads use keyset pagination (`fetch_all` in store_db.py); writes split in half and
   retry on statement timeouts. Avoid ad-hoc full rebuilds in a loop.
@@ -95,9 +99,9 @@ branch; prices are the same at every branch. So:
   session per branch via `POST /choose-my-branch2`, ~9 min each, so all 21 take over 3 h (past the
   job limit): each run crawls the next 10 in rotation (≤ 95 min) and keeps the stored bits of the
   rest; a failed branch keeps its old bits. Prices come from the full catalogue every run.
-- `build_catalog.py` writes `catalog.nb_any` / `nb_multi` (neighbourhood ids where 1 / 2+ stores can
+- `build_catalog.py` computes `catalog.nb_any` / `nb_multi` (neighbourhood ids where 1 / 2+ stores can
   deliver); offers carry `branches` (the mask). The site's header picker sets an `area` cookie;
-  `web/lib/area.ts` filters (`contains` on nb_*) and re-prices offers with BigInt masks.
+  `web/lib/area.ts` filters (`json_each` on nb_*) and re-prices offers with BigInt masks.
 - Not mapped yet: Talabat Mart, Carrefour, Breadfast (Dokki branch, shown everywhere). Oscar uses its zones only (its stock barely varies by zone). Store rankings on
   /stores are still for all of Cairo.
 
@@ -109,12 +113,20 @@ holds the old Talabat-era schema for reference only.
 - `vendors`, `products` (unique `vendor_id, sku`; `num` public id, `barcode`, `group_id`,
   aisle/shelf, parsed size, current price, `last_seen_at`)
 - `price_history` (change-only), `scrape_runs`
-- `catalog`: one row per comparable item (group), everything the site lists — the site
-  reads only this, `site_stats` (overview + taxonomy, store stats), `store_index`, and
-  `price_history` for charts
+- `store_index` (daily store premium per aisle)
+- `catalog`, `site_stats`: legacy since Dec 2026 (frozen; the site's copy is in D1)
 - RPC: `set_product_attrs(rows jsonb)` — used by build_catalog.py
 - `product_links` and the `latest_prices` view are legacy (unused)
-- RLS is on for every table; only the service-role key (scrapers + server-side frontend) reads/writes.
+- RLS is on for every table; only the service-role key (scrapers) reads/writes.
+
+**The site's database (Cloudflare D1 `angry-shopper`, binding `DB`)** — schema in `web/migrations/`
+(`npx wrangler d1 migrations apply angry-shopper --remote`): `catalog` (JSON text in vendors/offers/
+nb_*), `product_groups` (every listed product's num → catalog key), `price_history` (synced by id),
+`site_stats` (overview, stores, freshness), `neighbourhoods`, `coverage` (slugs, mask as text).
+Filled only by build_catalog.py → `scraper/site_sync.py` → `POST /api/sync` (bearer `SYNC_TOKEN` Worker
+secret = `SITE_SYNC_TOKEN` repo secret). Why: in Dec 2026 crawlers walking ~35k product pages read
+18.6 GB from Supabase in one cycle (free plan: 5 GB egress) and Supabase cut the project off for
+8 days — the edge cache couldn't help because each product page is a different query.
 
 ---
 
@@ -123,8 +135,8 @@ holds the old Talabat-era schema for reference only.
 - Python type hints; `httpx.AsyncClient` for HTTP; 1.5 s between requests per host
 - Log format: `[VENDOR → CATEGORY] page N/M — X items`
 - Errors: log and continue — one store failing never stops the others
-- Secrets via env vars (`SUPABASE_URL`, `SUPABASE_KEY`; web uses `NEXT_PUBLIC_SUPABASE_URL`,
-  `SUPABASE_SERVICE_KEY`), loaded with `python-dotenv` locally and repo secrets in Actions
+- Secrets via env vars (`SUPABASE_URL`, `SUPABASE_KEY`, `SITE_SYNC_TOKEN`), loaded with
+  `python-dotenv` locally and repo secrets in Actions
 
 ---
 
@@ -133,10 +145,12 @@ holds the old Talabat-era schema for reference only.
 Mobile-first, bottom tab bar on phones. Pages: `/` (deals-led home), `/deals?type=gap|sale|drop`,
 `/aisles`, `/aisles/[aisle]`, `/aisles/[aisle]/[shelf]`, `/p/[num]/[slug]`, `/stores`,
 `/stores/[store]`, `/search`, `/list` (localStorage shopping list + `/api/items`), `/about`.
-All pages render per request (`force-dynamic`): there's no ISR cache on Workers. Database reads go
-through Cloudflare's per-data-centre cache for 30 min (`web/lib/supabase.ts`) — crawlers spread
-over many Worker instances, and without it the free tier's 5 GB/month egress ran out. `lib/memo.ts`
-adds a per-instance layer; it must only share settled values (Workers drop a promise when the
-request that created it ends).
-Deploy: `npm --prefix web run deploy` (needs `wrangler` login; `SUPABASE_SERVICE_KEY` is a
-Worker secret, `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SITE_URL` are build-time values).
+All pages render per request (`force-dynamic`): there's no ISR cache on Workers. All data comes from
+D1 (`web/lib/db.ts`; queries in `lib/catalog.ts`, `lib/area.ts`). `lib/memo.ts` adds a per-instance
+cache; it must only share settled values (Workers drop a promise when the request that created it
+ends) and never caches null. `web/worker.ts` is the Worker entry: while D1 has no `overview` (before
+the first sync) or can't be read, pages answer 503 + Retry-After (search engines keep the pages);
+`/api/*` always reaches the app. `/api/health` reports freshness; `/api/sync` takes the pushes.
+Local: `npm --prefix web run preview` (built Worker + local D1; `.dev.vars` holds a SYNC_TOKEN).
+Deploy: `npm --prefix web run deploy` (needs `wrangler` login; `SYNC_TOKEN` is a Worker secret,
+`NEXT_PUBLIC_SITE_URL` is a build-time value).

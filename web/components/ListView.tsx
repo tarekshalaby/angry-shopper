@@ -31,7 +31,7 @@ function useItems(nums: number[]) {
     if (!key) return
     let alive = true
     fetch(`/api/items?nums=${key}`)
-      .then(r => r.json())
+      .then(r => r.json() as Promise<{ items?: ApiItem[] }>)
       .then(d => alive && setState({ key, items: d.items ?? [] }))
       .catch(() => alive && setState({ key, items: [] }))
     return () => { alive = false }

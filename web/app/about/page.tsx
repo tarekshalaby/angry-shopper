@@ -83,7 +83,7 @@ export default async function AboutPage() {
         ))}
       </ul>
       <p className="mt-3 text-sm text-muted">
-        Carrefour, Breadfast and Rabbit aren&apos;t included yet: their prices aren&apos;t published in a way we can read reliably.
+        Rabbit isn&apos;t included yet: its prices aren&apos;t published in a way we can read reliably.
       </p>
 
       <h2 className="mt-10 font-display text-2xl font-extrabold">Questions</h2>

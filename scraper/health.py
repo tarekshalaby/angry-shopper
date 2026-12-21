@@ -49,12 +49,14 @@ def check(url: str) -> list[str]:
     elif built > SITE_MAX_AGE:
         problems.append(f"Prices on the site were last rebuilt {fmt(built)} ago ({data['built_at']}).")
     stores = data.get("stores") or {}
+    hidden = data.get("hidden") or {}
     for slug in STORES:
         seen = age(stores.get(slug), now)
+        note = " Hidden from the site until it works again." if slug in hidden else ""
         if seen is None:
-            problems.append(f"{slug}: no successful scrape on record.")
+            problems.append(f"{slug}: no successful scrape on record.{note}")
         elif seen > STORE_MAX_AGE:
-            problems.append(f"{slug}: last successful scrape {fmt(seen)} ago ({stores[slug]}).")
+            problems.append(f"{slug}: last successful scrape {fmt(seen)} ago ({stores[slug]}).{note}")
     return problems
 
 

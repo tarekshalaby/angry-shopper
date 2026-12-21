@@ -3,7 +3,7 @@ import Link from 'next/link'
 import { Container } from '@/components/Layout'
 import { LogoMark } from '@/components/Logo'
 import { getOverview } from '@/lib/catalog'
-import { checked, count } from '@/lib/format'
+import { checked, count, lastRead } from '@/lib/format'
 import { STORES } from '@/lib/stores'
 import { StoreLogo, StoreTitle } from '@/components/StoreBadge'
 
@@ -28,6 +28,10 @@ const FAQ = [
     a: '“Cheaper elsewhere” means the identical product costs at least 5% less at one store than at another. “On sale” is a store’s own promotion. We drop discounts that look like data errors, such as “was” prices quoted per kilo on items sold by the piece. “Price drops” are cuts we saw ourselves in the last seven days.',
   },
   {
+    q: 'Why is a store missing?',
+    a: 'If we can’t read a store’s prices for three days, we take it off the site instead of showing you old ones. It comes back by itself as soon as we can read its prices again.',
+  },
+  {
     q: 'Why is a price different in the branch?',
     a: 'Online and branch prices aren’t always the same, and stores change prices during the day. Treat our numbers as a guide and check before you pay.',
   },
@@ -43,13 +47,14 @@ const FAQ = [
 
 export default async function AboutPage() {
   const overview = await getOverview()
+  const hidden = overview.hidden ?? {}
   return (
     <Container className="max-w-3xl pt-8 sm:pt-12">
       <LogoMark size={56} />
       <h1 className="mt-4 font-display text-4xl font-extrabold tracking-tight sm:text-5xl">Why we&apos;re angry</h1>
       <p className="mt-4 text-lg text-ink-2">
         Grocery prices in Cairo change constantly, and the same bottle of oil can cost a lot more at one supermarket
-        than at the one next door. Nobody has time to check nine apps before every shop, so we do it for you.
+        than at the one next door. Nobody has time to check every store’s app before every shop, so we do it for you.
       </p>
       <dl className="mt-6 grid grid-cols-3 gap-2">
         {[
@@ -70,7 +75,10 @@ export default async function AboutPage() {
           <li key={s.slug} className="flex items-center gap-2 text-sm">
             <StoreLogo slug={s.slug} size={24} />
             <Link href={`/stores/${s.slug}`} className="shrink-0 font-bold hover:underline"><StoreTitle slug={s.slug} /></Link>
-            <span className="text-muted">{s.blurb}</span>
+            <span className="text-muted">
+              {s.blurb}
+              {s.slug in hidden && ` Not shown right now: we last read its prices ${lastRead(hidden[s.slug])}.`}
+            </span>
           </li>
         ))}
       </ul>

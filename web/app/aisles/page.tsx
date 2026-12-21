@@ -2,8 +2,8 @@ import type { Metadata } from 'next'
 import Link from 'next/link'
 import { Container } from '@/components/Layout'
 import { aisleLook } from '@/lib/aisles'
-import { getOverview } from '@/lib/catalog'
-import { count } from '@/lib/format'
+import { getOverview, getShownStores } from '@/lib/catalog'
+import { count, inWords } from '@/lib/format'
 
 export const dynamic = 'force-dynamic'
 
@@ -13,12 +13,12 @@ export const metadata: Metadata = {
 }
 
 export default async function AislesPage() {
-  const { taxonomy } = await getOverview()
+  const [{ taxonomy }, shown] = await Promise.all([getOverview(), getShownStores()])
 
   return (
     <Container className="pt-6 sm:pt-10">
       <h1 className="font-display text-3xl font-extrabold tracking-tight sm:text-4xl">All aisles</h1>
-      <p className="mt-1 text-sm text-muted sm:text-base">Every product from all nine stores, sorted onto the same shelves.</p>
+      <p className="mt-1 text-sm text-muted sm:text-base">Every product from all {inWords(shown.length)} stores, sorted onto the same shelves.</p>
 
       <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {taxonomy.map(a => {

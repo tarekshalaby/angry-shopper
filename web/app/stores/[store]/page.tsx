@@ -5,7 +5,7 @@ import { Container, Shelf } from '@/components/Layout'
 import { StoreLogo, StoreTitle } from '@/components/StoreBadge'
 import { aisleLook } from '@/lib/aisles'
 import { dealShelf, getOverview, getStoreStats } from '@/lib/catalog'
-import { count, pct } from '@/lib/format'
+import { count, lastRead, pct } from '@/lib/format'
 import { isStore, store } from '@/lib/stores'
 import { StoreLogoRow } from '@/components/Blocks'
 
@@ -35,7 +35,8 @@ export default async function StorePage({ params }: Props) {
     dealShelf('sale', 14, slug),
     dealShelf('drop', 14, slug),
   ])
-  const st = stats[slug]
+  const hidden = !!overview.hidden && slug in overview.hidden
+  const st = hidden ? undefined : stats[slug]
   const aisles = Object.entries(st?.aisles ?? {})
     .map(([a, v]) => ({ slug: a, label: overview.taxonomy.find(t => t.slug === a)?.label ?? a, ...v }))
     .sort((a, b) => a.premium - b.premium)
@@ -51,6 +52,12 @@ export default async function StorePage({ params }: Props) {
             <span><StoreTitle slug={s.slug} viaSize="text-[0.4em]" /></span>
           </h1>
           <p className="mt-2 max-w-xl text-sm text-ink-2 sm:text-base">{s.blurb}</p>
+          {hidden && (
+            <p className="mt-5 max-w-xl rounded-2xl bg-card px-4 py-3 text-sm text-ink-2 ring-1 ring-line">
+              <b>We can&apos;t show {s.name}&apos;s prices right now.</b> We last read them {lastRead(overview.hidden?.[slug])},
+              and we&apos;d rather show none than old ones. They&apos;ll be back as soon as we can read them again.
+            </p>
+          )}
           {st && (
             <dl className="mt-6 grid max-w-3xl grid-cols-2 gap-2 sm:grid-cols-4">
               {[

@@ -1,6 +1,7 @@
 import Link from 'next/link'
 import { count } from '@/lib/format'
-import { STORES, type StoreSlug } from '@/lib/stores'
+import { getShownStores } from '@/lib/catalog'
+import type { StoreSlug } from '@/lib/stores'
 import { StoreLogo, StoreTitle } from './StoreBadge'
 import { SortSelect } from './SortSelect'
 import type { Sort } from '@/lib/item'
@@ -38,11 +39,12 @@ export function ChipRow({ children }: { children: React.ReactNode }) {
   )
 }
 
-export function StoreChips({ path, params, active }: { path: string; params: Params; active?: StoreSlug }) {
+export async function StoreChips({ path, params, active }: { path: string; params: Params; active?: StoreSlug }) {
+  const stores = await getShownStores()
   return (
     <ChipRow>
       <Chip href={withParams(path, params, { store: undefined, n: undefined })} active={!active}>All stores</Chip>
-      {STORES.map(s => (
+      {stores.map(s => (
         <Chip key={s.slug} href={withParams(path, params, { store: s.slug, n: undefined })} active={active === s.slug}>
           <StoreLogo slug={s.slug} size={18} className="-ml-1" />
           <StoreTitle slug={s.slug} />

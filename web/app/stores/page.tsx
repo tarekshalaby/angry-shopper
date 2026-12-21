@@ -4,8 +4,8 @@ import { StoreRanking } from '@/components/Blocks'
 import { Container } from '@/components/Layout'
 import { StoreLogo, StoreTitle } from '@/components/StoreBadge'
 import { aisleLook } from '@/lib/aisles'
-import { getOverview, getStoreStats } from '@/lib/catalog'
-import { count, pct } from '@/lib/format'
+import { getOverview, getShownStores, getStoreStats } from '@/lib/catalog'
+import { count, lastRead, pct } from '@/lib/format'
 import { STORES, type StoreSlug } from '@/lib/stores'
 
 export const dynamic = 'force-dynamic'
@@ -23,8 +23,9 @@ function heat(premium: number): string {
 }
 
 export default async function StoresPage() {
-  const [stats, overview] = await Promise.all([getStoreStats(), getOverview()])
-  const ranked = [...STORES].sort((a, b) => (stats[b.slug]?.cheapest_share ?? 0) - (stats[a.slug]?.cheapest_share ?? 0))
+  const [stats, overview, shown] = await Promise.all([getStoreStats(), getOverview(), getShownStores()])
+  const hidden = STORES.filter(s => !shown.includes(s))
+  const ranked = [...shown].sort((a, b) => (stats[b.slug]?.cheapest_share ?? 0) - (stats[a.slug]?.cheapest_share ?? 0))
   const aisles = overview.taxonomy.filter(a => ranked.some(s => stats[s.slug]?.aisles[a.slug]))
 
   return (
@@ -34,6 +35,13 @@ export default async function StoresPage() {
         We line up {count(overview.compare)} identical products sold at more than one store and count who&apos;s cheapest.
         Updated every morning and evening.
       </p>
+      {hidden.length > 0 && (
+        <p className="mt-3 max-w-2xl rounded-2xl bg-card px-4 py-3 text-sm text-ink-2 ring-1 ring-line">
+          <b>Not shown right now:</b>{' '}
+          {hidden.map(s => `${s.name} (last read ${lastRead(overview.hidden?.[s.slug])})`).join(', ')}.
+          We hide a store when we can&apos;t read its prices for three days, and bring it back once we can.
+        </p>
+      )}
 
       <section className="mt-6 rounded-card border border-line bg-card p-5 sm:p-6">
         <h2 className="font-display text-xl font-extrabold">Overall</h2>

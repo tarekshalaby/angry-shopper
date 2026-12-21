@@ -33,8 +33,10 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
 
 - Magento: list everything with `products(search: "")`, 500 per page. Search caps at 10,000
   results; above that (Seoudi) the scraper walks top-level categories instead.
-- talabat.com blocks scripts from the developer's home network but answers honestly-identified requests from
-  GitHub Actions; test Talabat changes there, and never disguise requests to get past a block.
+- talabat.com blocks scripts from the developer's home network. It answered honestly-identified requests from
+  GitHub Actions until 14 Dec 2026; since then its product JSON returns a Cloudflare browser challenge (403)
+  there too, so Talabat Mart and Carrefour are stale and hidden. Test Talabat changes in Actions, and never
+  disguise requests to get past a block.
 - carrefouregypt.com drops automated requests (Akamai) from home and from Actions, so Carrefour
   comes from its Talabat storefront instead. Rabbit (app-only) is not covered. Breadfast's endpoints were found by
   capturing the app's traffic; don't call its origin `api.breadfast.com` directly.
@@ -67,6 +69,10 @@ scraper/health.py         → is the site's data fresh? (health.yml)
   group never has two products from one store or prices more than ~2× apart.
 - Deals: `gap_score` (cheaper elsewhere), `sale_score` (store promo, weighed items with
   40%+ "discounts" ignored), `drop_score` (our own 7-day history). Non-food weighted 0.6.
+- Stale stores: a store with no successful scrape for 3 days (`HIDE_AFTER`) is left out of offers, stats
+  and counts until one succeeds; its products still take part in linking, so item numbers and URLs
+  don't change. `overview.hidden` tells the site (use `getShownStores()`, not `STORES`, for anything that
+  lists or counts stores). If every store is stale, none is hidden.
 
 **Write only what changed** — the Supabase free tier (Nano) has a small disk-I/O budget, and
 rewriting all 57k products + 35k catalog rows a few times exhausted it (queries then time out

@@ -1,6 +1,7 @@
 import Link from 'next/link'
 import { aisleLook } from '@/lib/aisles'
-import { count, pct } from '@/lib/format'
+import { getShownStores } from '@/lib/catalog'
+import { count, inWords, pct } from '@/lib/format'
 import type { Aisle, StoreStat } from '@/lib/item'
 import { STORES, type StoreSlug } from '@/lib/stores'
 import { ArrowRightIcon } from './icons'
@@ -84,9 +85,10 @@ export function StoreRankingCard({ stats }: { stats: Record<StoreSlug, StoreStat
   )
 }
 
-export function HowItWorks() {
+export async function HowItWorks() {
+  const stores = await getShownStores()
   const steps = [
-    { emoji: '⏰', title: 'Twice a day', body: 'We read the prices of 55,000+ listings from nine Cairo grocery stores.' },
+    { emoji: '⏰', title: 'Twice a day', body: `We read the price of every product listed by ${inWords(stores.length)} Cairo grocery stores.` },
     { emoji: '🔗', title: 'Matched by barcode', body: 'The same product at different stores is lined up, so you compare like with like.' },
     { emoji: '💸', title: 'You save', body: 'See where each item is cheapest, what just dropped, and which store wins your list.' },
   ]
@@ -104,13 +106,14 @@ export function HowItWorks() {
 }
 
 /**
- * Every store as an even grid of logo tiles: full rows on phones (3 or 4 per row), one row from tablet width up.
+ * Every store we have current prices for, as an even grid of logo tiles: full rows on phones (3 or 4 per row), one row from tablet width up.
  * Equal columns keep the rows balanced however long the names are; a long name wraps under its own logo.
  */
-export function StoreLogoRow({ active, className = '' }: { active?: StoreSlug; className?: string }) {
+export async function StoreLogoRow({ active, className = '' }: { active?: StoreSlug; className?: string }) {
+  const stores = await getShownStores()
   return (
-    <div className={`grid gap-1.5 sm:gap-2 ${COLS[STORES.length] ?? 'grid-cols-4 sm:grid-cols-8'} ${className}`}>
-      {STORES.map(s => (
+    <div className={`grid gap-1.5 sm:gap-2 ${COLS[stores.length] ?? 'grid-cols-4 sm:grid-cols-8'} ${className}`}>
+      {stores.map(s => (
         <Link
           key={s.slug}
           href={`/stores/${s.slug}`}
@@ -131,6 +134,9 @@ export function StoreLogoRow({ active, className = '' }: { active?: StoreSlug; c
 
 // Tailwind needs whole class names. Phones get rows with no lone tile left over; `sm` and up get one row.
 const COLS: Record<number, string> = {
+  5: 'grid-cols-5',
+  6: 'grid-cols-3 sm:grid-cols-6',
+  7: 'grid-cols-4 sm:grid-cols-7',
   8: 'grid-cols-4 sm:grid-cols-8',
   9: 'grid-cols-3 sm:grid-cols-9',
   10: 'grid-cols-5 sm:grid-cols-10',

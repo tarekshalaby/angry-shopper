@@ -65,6 +65,8 @@ export type Overview = {
   rises: number
   checked_at: string
   built_at: string
+  /** Stores left out because their prices are too old → when they were last read. */
+  hidden?: Partial<Record<StoreSlug, string | null>>
   taxonomy: Aisle[]
 }
 

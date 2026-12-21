@@ -2,6 +2,8 @@ import Link from 'next/link'
 import { Suspense } from 'react'
 import { cookies } from 'next/headers'
 import { AREA_COOKIE, getNeighbourhoods } from '@/lib/area'
+import { getShownStores } from '@/lib/catalog'
+import { inWords } from '@/lib/format'
 import { STORES } from '@/lib/stores'
 import { AreaPicker } from './AreaPicker'
 import { Logo } from './Logo'
@@ -38,14 +40,15 @@ export async function Header() {
   )
 }
 
-export function Footer() {
+export async function Footer() {
+  const stores = await getShownStores().catch(() => STORES)
   return (
     <footer className="mt-20 border-t border-line bg-card pb-24 md:pb-10">
       <Container className="grid gap-8 py-10 text-sm sm:grid-cols-3">
         <div>
           <Logo />
           <p className="mt-3 max-w-xs text-muted">
-            Grocery prices from nine Cairo stores, checked twice a day, so you stop overpaying.
+            Grocery prices from {inWords(stores.length)} Cairo stores, checked twice a day, so you stop overpaying.
           </p>
         </div>
         <div>
@@ -61,7 +64,7 @@ export function Footer() {
         <div>
           <h3 className="font-bold">Stores we check</h3>
           <ul className="mt-2 space-y-1.5 text-muted">
-            {STORES.map(s => (
+            {stores.map(s => (
               <li key={s.slug}><Link href={`/stores/${s.slug}`} className="hover:text-ink"><StoreTitle slug={s.slug} /></Link></li>
             ))}
           </ul>

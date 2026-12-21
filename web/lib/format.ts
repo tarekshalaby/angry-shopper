@@ -28,6 +28,13 @@ export function count(n: number): string {
   return n.toLocaleString('en-US')
 }
 
+const WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten']
+
+/** Small counts in running text: 6 → "six" */
+export function inWords(n: number): string {
+  return WORDS[n] ?? count(n)
+}
+
 export function timeOfDay(iso: string): string {
   return new Date(iso).toLocaleTimeString('en-US', { timeZone: TZ, hour: 'numeric', minute: '2-digit' })
 }
@@ -45,6 +52,11 @@ export function ago(iso: string): string {
   if (diff === 1) return 'yesterday'
   if (diff < 7) return `${diff} days ago`
   return shortDate(iso)
+}
+
+/** When a hidden store's prices were last read: "on 14 Dec" */
+export function lastRead(iso: string | null | undefined): string {
+  return iso ? `on ${shortDate(iso)}` : 'over a month ago'
 }
 
 /** "checked 5:12 AM today" */

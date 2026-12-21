@@ -23,6 +23,7 @@ import re
 import sys
 import unicodedata
 from collections import Counter, defaultdict
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from statistics import mean
@@ -59,6 +60,9 @@ BARCODE_PRICE_RATIO = 2.2
 TITLE_PRICE_RATIO = 1.6
 TITLE_MIN_JACCARD = 0.75
 ATTR_BATCH = 1000
+# A store whose prices we haven't managed to read for this long is left out of the site until a
+# scrape succeeds again: week-old prices shown as "cheapest today" mislead shoppers.
+HIDE_AFTER = timedelta(days=3)
 
 # Preferred source for display titles/images: stores with clean, consistently cased names.
 TITLE_PREFERENCE = ["seoudi", "hyperone", "talabat", "carrefour", "breadfast", "gourmet", "metro", "spinneys", "oscar"]
@@ -383,13 +387,15 @@ def deal_score(pct: float, egp: float, weight: float) -> float:
 
 
 def catalog_row(members: list[Item], changes: dict[str, list[tuple[str, float]]], now: datetime,
-                built_at: str) -> dict[str, Any] | None:
+                built_at: str, hidden: Collection[str] = ()) -> dict[str, Any] | None:
+    """One comparable item. Offers from hidden stores are left out, but those products still count
+    towards the item's identity (key, number, title), so its URL survives a store coming and going."""
     aisle_votes = Counter((m.aisle, m.shelf) for m in members if m.aisle)
     if not aisle_votes:
         return None
     aisle, shelf = aisle_votes.most_common(1)[0][0]
 
-    offers = sorted((offer(m, changes.get(m.id, [])) for m in members),
+    offers = sorted((offer(m, changes.get(m.id, [])) for m in members if m.vendor not in hidden),
                     key=lambda o: (not o["in_stock"], o["price"]))
     live = [o for o in offers if o["in_stock"]]
     if not live:
@@ -532,6 +538,21 @@ def store_freshness(db: Client, vendors: dict[str, str]) -> dict[str, str]:
     return out
 
 
+def stale_stores(freshness: dict[str, str], vendors: Iterable[str], now: datetime) -> dict[str, str | None]:
+    """Stores to hide → when their prices were last read (None: not in any recent run)."""
+    vendors = set(vendors)
+    hidden = {
+        v: freshness.get(v) for v in sorted(vendors)
+        if v not in freshness or now - datetime.fromisoformat(freshness[v]) > HIDE_AFTER
+    }
+    if len(hidden) == len(vendors):
+        # Everything is stale (scraping is down altogether): old prices, dated as such on the
+        # home page, beat an empty site. The health check raises the alarm.
+        log.error("No store has been scraped in the last %d days; hiding none", HIDE_AFTER.days)
+        return {}
+    return hidden
+
+
 # ── main ──────────────────────────────────────────────────────────────────────
 
 def load_coverage(db: Client, vendors: dict[str, str]) -> tuple[dict[int, dict[str, int]], set[str]]:
@@ -590,7 +611,12 @@ def main() -> int:
     groups = link(items)
     now = datetime.now(timezone.utc)
     built_at = now.isoformat()
-    rows = [r for g in groups if (r := catalog_row(g, changes, now, built_at))]
+    freshness = store_freshness(db, vendors)
+    hidden = stale_stores(freshness, vendors.values(), now)
+    if hidden:
+        log.warning("Hidden until they can be scraped again: %s",
+                    ", ".join(f"{v} (last read {at or 'long ago'})" for v, at in hidden.items()))
+    rows = [r for g in groups if (r := catalog_row(g, changes, now, built_at, hidden))]
     multi = sum(1 for r in rows if r["n_stores"] > 1)
     log.info("Catalog: %d items, %d at 2+ stores", len(rows), multi)
 
@@ -600,7 +626,6 @@ def main() -> int:
     log.info("Neighbourhoods: %d, stores with branch coverage: %s", len(coverage), ", ".join(sorted(tracked)) or "none")
 
     stats = store_stats(rows, sorted(set(vendors.values())))
-    freshness = store_freshness(db, vendors)
     aisle_counts: dict[str, Any] = defaultdict(lambda: {"total": 0, "compare": 0, "shelves": Counter()})
     for r in rows:
         a = aisle_counts[r["aisle"]]
@@ -616,6 +641,7 @@ def main() -> int:
         "rises": sum(1 for r in rows if r["rise_pct"] > 0),
         "checked_at": max(freshness.values(), default=built_at),
         "built_at": built_at,
+        "hidden": hidden,
         "taxonomy": [
             {
                 "slug": slug, "label": label,

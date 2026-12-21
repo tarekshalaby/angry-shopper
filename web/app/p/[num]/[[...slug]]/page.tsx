@@ -10,10 +10,10 @@ import { StoreLogo, StoreTitle } from '@/components/StoreBadge'
 import { imageSrc } from '@/lib/images'
 import { ArrowDownIcon, ArrowUpIcon, ExternalIcon } from '@/components/icons'
 import { aisleLook } from '@/lib/aisles'
-import { getAisle, getCheaperAlternatives, getHistory, getItem, getShelfNeighbours, localizeItem, type HistoryPoint } from '@/lib/catalog'
+import { getAisle, getCheaperAlternatives, getHistory, getItem, getShelfNeighbours, getShownStores, localizeItem, type HistoryPoint } from '@/lib/catalog'
 import { ago, egp, pct, price, shortDate, unitPrice } from '@/lib/format'
 import { itemPath, type Item, type Offer } from '@/lib/item'
-import { STORES, store } from '@/lib/stores'
+import { store } from '@/lib/stores'
 
 export const dynamic = 'force-dynamic'
 
@@ -83,7 +83,8 @@ export default async function ProductPage({ params }: Props) {
   // Prices and the cheapest store for the shopper's neighbourhood, if they picked one.
   const { item, area, availableHere } = await localizeItem(found)
 
-  const [history, alternatives, neighbours, aisle] = await Promise.all([
+  const [shown, history, alternatives, neighbours, aisle] = await Promise.all([
+    getShownStores(),
     getHistory(item),
     getCheaperAlternatives(item),
     getShelfNeighbours(item),
@@ -185,7 +186,7 @@ export default async function ProductPage({ params }: Props) {
             <p className="text-sm text-muted">
               {area && availableHere
                   ? multi ? `${live.length} stores deliver this to ${area.name}.` : `Only one store delivers this to ${area.name} right now.`
-                  : multi ? `Sold at ${live.length} of the ${STORES.length} stores we check.` : 'Only one of the stores we check sells this right now.'}
+                  : multi ? `Sold at ${live.length} of the ${shown.length} stores we check.` : 'Only one of the stores we check sells this right now.'}
             </p>
             <ul className="mt-3 space-y-2">
               {live.map(o => <OfferRow key={o.vendor} offer={o} best={best} first={multi && o.price <= best.price + 0.001} />)}

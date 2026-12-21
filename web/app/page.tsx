@@ -4,8 +4,8 @@ import { HeroExample } from '@/components/HeroExample'
 import { Container, Shelf } from '@/components/Layout'
 import { SearchBox } from '@/components/SearchBox'
 import { ArrowDownIcon, ClockIcon, TagIcon } from '@/components/icons'
-import { dealShelf, getOverview, getStoreStats, listItems } from '@/lib/catalog'
-import { checked, count } from '@/lib/format'
+import { dealShelf, getOverview, getShownStores, getStoreStats, listItems } from '@/lib/catalog'
+import { checked, count, inWords } from '@/lib/format'
 
 // Rendered per request: Cloudflare Workers has no ISR cache configured, and data changes daily.
 export const dynamic = 'force-dynamic'
@@ -13,8 +13,9 @@ export const dynamic = 'force-dynamic'
 const STAPLE_AISLES = ['dairy-eggs', 'pantry', 'household']
 
 export default async function Home() {
-  const [overview, stats, hero, drops, gaps, sales, ...staples] = await Promise.all([
+  const [overview, shown, stats, hero, drops, gaps, sales, ...staples] = await Promise.all([
     getOverview(),
+    getShownStores(),
     getStoreStats(),
     listItems({ deal: 'gap', sort: 'best', limit: 60 }),
     dealShelf('drop', 12),
@@ -38,7 +39,7 @@ export default async function Home() {
             Stop overpaying for groceries in Cairo.
           </h1>
           <p className="mt-2 max-w-2xl text-[14px] text-ink-2 sm:mt-3 sm:text-lg">
-            We compare <b className="tabular">{count(overview.offers)}</b> prices across nine grocery stores twice
+            We compare <b className="tabular">{count(overview.offers)}</b> prices across {inWords(shown.length)} grocery stores twice
             a day and show you where each item is cheapest today.
           </p>
           <div className="mt-4 max-w-2xl sm:mt-6">

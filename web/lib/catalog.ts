@@ -3,7 +3,7 @@ import { cache } from 'react'
 import { getArea, localize, trackedStores, type Area } from './area'
 import { db, NotReadyError } from './db'
 import { memo } from './memo'
-import type { StoreSlug } from './stores'
+import { STORES, type Store, type StoreSlug } from './stores'
 import type { Aisle, Deal, Filters, Item, Overview, Sort, StoreStat } from './item'
 
 const COLUMNS =
@@ -36,6 +36,12 @@ const MIN = 60_000
 export const getOverview = cache(memo('overview', 10 * MIN, () => stat<Overview>('overview')))
 
 export const getStoreStats = cache(memo('stores', 10 * MIN, () => stat<Record<StoreSlug, StoreStat>>('stores')))
+
+/** The stores whose prices are on the site now (build_catalog.py hides a store it can't scrape for days). */
+export async function getShownStores(): Promise<Store[]> {
+  const { hidden } = await getOverview()
+  return STORES.filter(s => !hidden || !(s.slug in hidden))
+}
 
 export async function getAisle(slug: string): Promise<Aisle | undefined> {
   return (await getOverview()).taxonomy.find(a => a.slug === slug)

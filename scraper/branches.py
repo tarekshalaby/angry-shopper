@@ -44,6 +44,8 @@ import httpx
 from dotenv import load_dotenv
 from supabase import create_client
 
+from oscar import APP_KEY as OSCAR_APP_KEY, BASE as OSCAR_BASE
+
 load_dotenv()
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(levelname)-8s %(message)s", datefmt="%H:%M:%S")
@@ -141,7 +143,7 @@ class Metro:
 
 
 class Oscar:
-    URL = "http://92.205.179.211:777/api/service/new/GetRegions/g2r7m1x4v5k9t3n8w0q6s2b4z7"
+    URL = f"{OSCAR_BASE}/GetRegions/{OSCAR_APP_KEY}"
 
     def __init__(self) -> None:
         self.zones: list[tuple[str, str, list[list[float]]]] | None = None

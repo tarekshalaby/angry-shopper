@@ -9,9 +9,12 @@ from the same server, with no login:
     POST {BASE}/GetProductsPaginationNew/{APP_KEY}/{session}
                                                           → one page of a category's products
 
-APP_KEY is the fixed key built into the app; {session} is an "APP-<uuid>" the app makes up
-on first launch, so we make up our own per run. Prices are chain-wide (every branch returns
-the same prices; only stock differs), so we ask without a branch. Product photos are named
+APP_KEY is the fixed key built into the app (branches.py uses it too). An app update can change
+it: 1.5.0 (9 Dec 2026) did, and the server then answers the calls above made with the old key
+with HTTP 500 {"ErrorCode":"E0002"}. CLAUDE.md says how to read the new one.
+{session} is an "APP-<uuid>" the app makes up on first launch, so we make up our own per run.
+Prices are chain-wide (every branch returns the same prices; only stock differs), so we ask
+without a branch. Product photos are named
 after the product's barcode, which is how Oscar is matched to the other stores.
 Requests identify themselves honestly.
 
@@ -45,7 +48,7 @@ log = logging.getLogger("oscar")
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 BASE = "http://92.205.179.211:777/api/service/new"
-APP_KEY = "g2r7m1x4v5k9t3n8w0q6s2b4z7"
+APP_KEY = "g2r7m1x4v5k9t3n8w0q6s2b4z8"
 PAGE_SIZE = 100
 REQUEST_DELAY = 1.5
 MAX_RETRIES = 3

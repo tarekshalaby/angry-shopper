@@ -17,6 +17,7 @@ jobs:
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+      TALABAT_ACCESS_KEY: ${{ secrets.TALABAT_ACCESS_KEY }}
     steps:
       - uses: actions/checkout@v4
 

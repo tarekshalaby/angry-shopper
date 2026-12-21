@@ -10,8 +10,8 @@ from the same server, with no login:
                                                           → one page of a category's products
 
 APP_KEY is the fixed key built into the app (branches.py uses it too). An app update can change
-it: 1.5.0 (9 Dec 2026) did, and the server then answers every call made with the old key with
-HTTP 500 {"ErrorCode":"E0002"}. CLAUDE.md says how to read the new one.
+it: 1.5.0 (9 Dec 2026) did, and the server then answers the calls above made with the old key
+with HTTP 500 {"ErrorCode":"E0002"}. CLAUDE.md says how to read the new one.
 {session} is an "APP-<uuid>" the app makes up on first launch, so we make up our own per run.
 Prices are chain-wide (every branch returns the same prices; only stock differs), so we ask
 without a branch. Product photos are named

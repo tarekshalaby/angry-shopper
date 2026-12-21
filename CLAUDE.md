@@ -41,7 +41,8 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
 - oscarstores.com's certificate expired (Sep 2026); don't scrape it with certificate checks off. Oscar photos are
   plain HTTP, so the site shows them through `/api/oscar-img/[file]` (`web/lib/images.ts`), which fetches
   `http://www.oscarstores.com/Content/Products/…` (Workers can't fetch a bare IP).
-- HTTP 500 `E0002` from every Oscar call means the app's built-in key changed (it did in app 1.5.0, Dec 2026):
+- HTTP 500 `E0002` from Oscar's category and product calls means the app's built-in key changed (it did in app
+  1.5.0, Dec 2026; the zone lookup `GetRegions` still accepted the old key):
   update `APP_KEY` in `oscar.py` (`branches.py` imports it). To read the new key, no phone needed: install Oscar
   from the Mac App Store, allow its notifications (it hangs on the splash screen otherwise), run
   `sudo tcpdump -i en0 -s 0 -w oscar.pcap host 92.205.179.211 and tcp port 777`, open the app and read the

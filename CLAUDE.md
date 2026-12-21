@@ -34,9 +34,11 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
 - Magento: list everything with `products(search: "")`, 500 per page. Search caps at 10,000
   results; above that (Seoudi) the scraper walks top-level categories instead.
 - talabat.com blocks scripts from the developer's home network. It answered honestly-identified requests from
-  GitHub Actions until 14 Dec 2026; since then its product JSON returns a Cloudflare browser challenge (403)
-  there too, so Talabat Mart and Carrefour are stale and hidden. Test Talabat changes in Actions, and never
-  disguise requests to get past a block.
+  GitHub Actions until 14 Dec 2026; since then all its grocery pages and JSON return a Cloudflare browser
+  challenge (403) there too (the home page and sitemap don't), so Talabat Mart and Carrefour are stale and hidden.
+  The way back is an exception on Talabat's side: `talabat.py` sends the secret `TALABAT_ACCESS_KEY` as an
+  `X-AngryShopper-Key` header for their Cloudflare rule to match. Test Talabat changes in Actions, and never
+  disguise requests (browser headers, borrowed cookies, driving a real browser) to get past a block.
 - carrefouregypt.com drops automated requests (Akamai) from home and from Actions, so Carrefour
   comes from its Talabat storefront instead. Rabbit (app-only) is not covered. Breadfast's endpoints were found by
   capturing the app's traffic; don't call its origin `api.breadfast.com` directly.

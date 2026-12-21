@@ -14,9 +14,11 @@ per page:
     /_next/data/manifests/grocery-items.json?aid=…&branchId=…&categorySlug=…&subCategorySlug=…
 
 The first response also carries the full category tree, which drives the rest of the run.
-Requests identify themselves honestly; talabat.com blocks some networks (it does block
-local runs here) but answers from GitHub Actions. If it starts refusing there, this
-scraper fails cleanly and the other stores carry on.
+Requests identify themselves honestly: our own User-Agent, plus the X-AngryShopper-Key header
+when TALABAT_ACCESS_KEY is set, so Talabat can recognise us and let us through with one
+Cloudflare exception. Without that exception talabat.com blocks local runs, and since 15 Dec
+2026 its grocery pages answer GitHub Actions with a browser check (403). This scraper then
+stops after one request and the other stores carry on.
 
 Usage:
     python scraper/talabat.py [--store talabat|carrefour] [--dry-run] [--max-shelves N]
@@ -66,6 +68,8 @@ HEADERS = {
     "Accept": "application/json",
     "Accept-Language": "en",
 }
+if ACCESS_KEY := os.environ.get("TALABAT_ACCESS_KEY", "").strip():
+    HEADERS["X-AngryShopper-Key"] = ACCESS_KEY
 
 GTIN_RE = re.compile(r"0?(\d{12,13})")
 
@@ -123,7 +127,8 @@ async def fetch_page(client: httpx.AsyncClient, cat: str, sub: str, page: int) -
             return r.json()["pageProps"]["initialState"]
         except (httpx.HTTPError, ValueError, KeyError, RuntimeError) as e:
             if isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 403:
-                raise RuntimeError("talabat.com refused the request (403)") from e
+                why = "asked for a browser check" if e.response.headers.get("cf-mitigated") else "refused the request"
+                raise RuntimeError(f"talabat.com {why} (403)") from e
             if attempt == MAX_RETRIES:
                 raise
             log.warning("[%s → %s/%s] page %d failed (%s), retry %d", BRANCH["label"], cat, sub, page, e, attempt)

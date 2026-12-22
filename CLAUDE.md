@@ -103,7 +103,10 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
     `djEhkRO13Pjuhbtea`: 59 merged changed rows, 10,179 carried products and **$0.1853 including platform usage**.
     At twice daily for 30 days, that measured delta is equivalent to **about $11.12/month** (actual cost varies with
     changes). Replaying those exact three datasets into production wrote 59 products and seven new-price rows without
-    another crawl or losing the dry run's state-advancing changes.
+    another crawl or losing the dry run's state-advancing changes. Deployed GitHub Actions validation `51169633691`
+    (`c46892b`) then completed batches `fLrQaLpeLgKbF1rGd`, `kyTQRpuEj25zUYaCl` and `WuGa7XK67g9raBqx9` for
+    **$0.1004**; database run `29e42be8-eba3-4ea1-8a7a-99634b8dcb99` finished `done` with 10,244 products and no
+    errors. The overall Actions job also runs unrelated stores and can still fail on Talabat's blocked web source.
   - After a successful full dry run and explicit cost approval, add the `APIFY_TOKEN` repo secret and set only the
     `CARREFOUR_SOURCE=apify-maf` repo variable. `TALABAT_SOURCE` and `APIFY_PROXY_COUNTRY` should remain unset until
     a Talabat source actually validates. Unset variables retain the existing `web` sources.

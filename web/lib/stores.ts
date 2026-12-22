@@ -67,9 +67,8 @@ const STORE_LIST: StoreInput[] = [
   {
     slug: 'carrefour', name: 'Carrefour', short: 'CF', color: '#1e4a9c', tint: '#eff4ff',
     logo: '/stores/carrefour.png',
-    site: 'talabat.com',
-    via: { name: 'Talabat', mark: '/stores/talabat-wordmark.png' },
-    blurb: 'Carrefour’s Obour Hypermarket as listed on Talabat. Carrefour’s own site doesn’t allow price checks, so its promotions there can differ.',
+    site: 'carrefouregypt.com',
+    blurb: 'Carrefour Egypt’s online catalogue, with current prices and stock across groceries and household essentials.',
   },
   {
     slug: 'oscar', name: 'Oscar', short: 'OS', color: '#323f62', tint: '#eef1f8',

@@ -26,8 +26,8 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
 | Seoudi | Magento GraphQL `mcprod.seoudisupermarket.com/graphql` | SKU is EAN |
 | Spinneys | Magento GraphQL `mcprod.spinneys-egypt.com/graphql` | `alternative_skus` attribute |
 | Metro | HTML pages on `metro-markets.com` | none — title matching |
-| Talabat Mart | `talabat.com/_next/data/manifests/grocery-items.json`, one branch (Dokki El Galaa, 613174 / aid 8208), one request per shelf page | GTIN in item `attributes` |
-| Carrefour | Same Talabat JSON as Talabat Mart, Carrefour Obour Hypermarket storefront (743106 / aid 8035); `talabat.py --store carrefour` | GTIN in item `attributes` |
+| Talabat Mart | Default: `talabat.com/_next/data/manifests/grocery-items.json`, one branch (Dokki El Galaa, 613174 / aid 8208), one request per shelf page. Experimental: Apify `scrapesage/talabat-scraper` (currently blocked) | Web JSON: GTIN in item `attributes`; Apify: normalized `barcode` |
+| Carrefour | Default: Talabat's Carrefour Obour Hypermarket storefront (743106 / aid 8035), currently blocked. Opt-in: `--source apify-maf` reads Carrefour Egypt category listings through Apify | Existing SKU/barcode retained by numeric product ID; compact listings omit barcodes |
 | Breadfast | JSON the app reads: `breadfast.com/warehouses-service/warehouses/subcategories[/{shelf}]`, one dark store (`WAREHOUSE_ID`), no login | none — title matching |
 | Oscar | JSON its (Flutter) app reads over plain HTTP: `92.205.179.211:777/api/service/new/…` (`LoadConfig` → categories, `CatalogSubs`, `GetProductsPaginationNew`), app key in the URL, no login; prices are chain-wide | photo file name is the barcode |
 
@@ -36,11 +36,58 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
 - talabat.com blocks scripts from the developer's home network. It answered honestly-identified requests from
   GitHub Actions until 14 Dec 2026; since then all its grocery pages and JSON return a Cloudflare browser
   challenge (403) there too (the home page and sitemap don't), so Talabat Mart and Carrefour are stale and hidden.
-  The way back is an exception on Talabat's side: `talabat.py` sends the secret `TALABAT_ACCESS_KEY` as an
-  `X-AngryShopper-Key` header for their Cloudflare rule to match. Test Talabat changes in Actions, and never
-  disguise requests (browser headers, borrowed cookies, driving a real browser) to get past a block.
-- carrefouregypt.com drops automated requests (Akamai) from home and from Actions, so Carrefour
-  comes from its Talabat storefront instead. Rabbit (app-only) is not covered. Breadfast's endpoints were found by
+  `talabat.py` still sends the secret `TALABAT_ACCESS_KEY` as an `X-AngryShopper-Key` header in case Talabat adds
+  an exception. Never disguise requests (browser headers, borrowed cookies, driving a real browser) to get past
+  a block. The Android app's `api.talabat.com/grocery/` routes also returned 403 in Dec 2026, and the existing
+  Webshare datacenter proxies did not make either the web or app source usable.
+- **Apify integrations are opt-in and do not change the default web source.** Both send `APIFY_TOKEN` as a Bearer
+  header, cap each run with `--max-cost` (default $30), reject empty/wrong-store results, and reject full results
+  below 6,000 (Talabat Mart) or 7,000 (Carrefour) products. Small `--max-products` runs bypass only the count guard;
+  they are always used with `--dry-run` during validation.
+  - `scraper/talabat_apify.py` uses `scrapesage/talabat-scraper` with one exact `branchIds` entry and no unrelated
+    paid add-ons. Four live tests on 22 Dec 2026 (shop URL and direct branch routes, default and Egypt residential
+    proxies, both Talabat Mart and Carrefour-on-Talabat) returned zero products because Talabat still answered 403.
+    The runs charged $0. Separate tests of `hebaabdalaziz/talabat-mart-grocery-price-index` (`52aWT3C6BPlp2iA3q`
+    and `0txPuupxW4pTArafl`, the latter with Egypt residential proxy) both returned `status: blocked` with zero
+    categories/products for Dokki, so that full-catalogue option is also unusable. **This route is not fixed and must
+    not be enabled as though it were.** `APIFY_PROXY_COUNTRY=EG` selects the residential proxy and adds cost. Do not
+    enable `monitorMode`: the database needs the whole catalogue.
+  - `scraper/carrefour_apify.py` uses `blackfalcondata/carrefour-maf-scraper` (`market=mafegy`) with small
+    `categoryUrls` covering groceries, baby/pet products, beauty/personal care and household goods. Large categories
+    must be split because the provider silently truncates them at roughly 500 rows. Direct category URLs also work
+    where its `rayonIds` route returns `CAR-2010` (for example Cheese & Labneh). It does not request detail pages.
+    The numeric prefix of existing Carrefour SKUs is Carrefour Egypt's `productId`, so it updates those rows directly
+    and preserves their SKUs, barcodes and any stable fields missing from compact listings. A unique exact normalized
+    title match handles the rare changed storefront ID. Other new source products use their stable numeric ID with an
+    empty barcode suffix; the Actor's `gtin` is only that ID, so no barcode is invented. Provider `CAR-2010` category
+    errors are detected from the run log and retried in non-incremental batches of 20; unresolved errors fail the
+    run rather than silently delisting a category. New full runs use the Actor's incremental mode: the first run
+    builds a baseline, later runs emit changed and expired rows only, and unchanged listed products are carried
+    forward from Supabase. Set `APIFY_RUN_ID` to reuse a successful dry run's dataset for the production write
+    instead of starting and paying for another crawl; a comma-separated list merges a full run with its recovery runs.
+  - Live Carrefour category run `zwZ3D8ZUaiyhQNIIX` on 22 Dec 2026 returned 50 rows in eight seconds and matched
+    49 existing products (45 with preserved barcodes), current prices and stock. It cost $0.111 including platform
+    usage and made no database writes. The first nine-root run `z2TAXJBa9GOS5PrrH` returned only 3,697 rows and
+    2,594 existing products, so the count guard correctly rejected it; it cost $7.44. A 51-ID Fresh Food `rayonIds`
+    diagnostic hit repeated `CAR-2010` errors and was aborted. Direct subcategory URL run `jxyenGMze8acwuLMJ`
+    succeeded with 50 Cheese & Labneh rows for $0.011, establishing the current route.
+  - Full baseline `PdpNPoZrtBEBOnZ3h` succeeded in 46 categories before the provider began returning `CAR-2010` for
+    the other 45; its 5,263 rows matched only 2,982 old products and were rejected without writes. Recovery runs
+    `Ofnyn6maRdRqpm10H`, `DAfqn6Fbiv9qzLZOn` and `MGXHTACJws6vEXuib` retried those categories in batches of 20,
+    20 and 5 with no unresolved errors. The merged 10,115-row snapshot cost **$20.4314 including platform usage**.
+    Production reused those datasets without another crawl: 5,825 old identities were retained (including one exact
+    title match), 4,290 stable new source identities were added, 5,207 products had real preserved barcodes, and
+    3,995 absent old listings were delisted. The write recorded 5,832 price changes including the 4,290 new products.
+  - Incremental validation used `svPos1znEXQB3qmcN` (50 `NEW` rows, $0.010858) followed by `YnFokddx93Z41RMJK`
+    (zero changed rows, $0.010203). This confirms that unchanged rows need not be repurchased. Without incremental
+    mode, the full snapshot's measured cost would be about **$1,226/month** at twice daily for 30 days; routine cost
+    must instead be recorded from real delta runs. Small incremental tests are not a substitute for the full baseline.
+  - After a successful full dry run and explicit cost approval, add the `APIFY_TOKEN` repo secret and set only the
+    `CARREFOUR_SOURCE=apify-maf` repo variable. `TALABAT_SOURCE` and `APIFY_PROXY_COUNTRY` should remain unset until
+    a Talabat source actually validates. Unset variables retain the existing `web` sources.
+- carrefouregypt.com drops this project's automated requests (Akamai) from home and from Actions, so Carrefour's
+  default source remains its Talabat storefront; the opt-in MAF Apify provider can currently read Carrefour directly.
+  Rabbit (app-only) is not covered. Breadfast's endpoints were found by
   capturing the app's traffic; don't call its origin `api.breadfast.com` directly.
 - oscarstores.com's certificate expired (Sep 2026); don't scrape it with certificate checks off. Oscar photos are
   plain HTTP, so the site shows them through `/api/oscar-img/[file]` (`web/lib/images.ts`), which fetches

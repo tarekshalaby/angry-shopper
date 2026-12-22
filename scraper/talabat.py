@@ -1,5 +1,5 @@
 """
-Talabat grocery scraper — one storefront's catalogue from talabat.com's grocery JSON.
+Talabat grocery scraper — one storefront's catalogue per run.
 
 Used for two stores (--store):
   talabat    Talabat Mart, Dokki El Galaa Square branch (dark store)
@@ -8,20 +8,29 @@ Used for two stores (--store):
              refuses automated requests (Akamai), so Talabat's listing is our source;
              prices there may differ from Carrefour's own app.
 
-Prices and stock are per branch. Each shelf (sub-category) is one JSON listing of 20 items
-per page:
-
-    /_next/data/manifests/grocery-items.json?aid=…&branchId=…&categorySlug=…&subCategorySlug=…
-
-The first response also carries the full category tree, which drives the rest of the run.
-Requests identify themselves honestly: our own User-Agent, plus the X-AngryShopper-Key header
-when TALABAT_ACCESS_KEY is set, so Talabat can recognise us and let us through with one
-Cloudflare exception. Without that exception talabat.com blocks local runs, and since 15 Dec
-2026 its grocery pages answer GitHub Actions with a browser check (403). This scraper then
-stops after one request and the other stores carry on.
+Sources (--source, or TALABAT_SOURCE / CARREFOUR_SOURCE):
+  web (default)  talabat.com's grocery JSON, one request per shelf page. Its first response
+                 carries the full category tree. Honest AngryShopper headers and the optional
+                 X-AngryShopper-Key exception header are preserved. Cloudflare has blocked this
+                 route since 15 Dec 2026.
+  apify          Experimental scrapesage/talabat-scraper transport. Four live probes on
+                 22 Dec 2026 returned no products because Talabat still blocked the Actor
+                 (including its Egypt residential proxy), so this is not a working replacement.
+                 Requires APIFY_TOKEN and a hard per-run cost cap; empty/wrong-store results fail.
+  apify-maf      Carrefour only: blackfalcondata/carrefour-maf-scraper reads small Carrefour
+                 Egypt category URLs directly. It refreshes existing products by their shared
+                 numeric product ID and preserves SKUs, barcodes and missing stable fields.
+                 Large roots are split because the provider truncates them; direct subcategory
+                 URLs also avoid errors from its rayonIds route. Failed categories are retried
+                 in batches of 20. Incremental runs buy only changed/expired rows and carry
+                 unchanged products forward from the database. APIFY_RUN_ID reuses a dry run
+                 for the production write (see CLAUDE.md).
 
 Usage:
-    python scraper/talabat.py [--store talabat|carrefour] [--dry-run] [--max-shelves N]
+    python scraper/talabat.py [--store talabat|carrefour] [--source web|apify|apify-maf] [--dry-run]
+    python scraper/talabat.py --source apify --dry-run --max-products 50 --max-cost 1
+    python scraper/talabat.py --store carrefour --source apify-maf --dry-run --max-products 50 --max-cost 1
+    python scraper/talabat.py [--max-shelves N]  # web-source testing only
 """
 
 import argparse
@@ -37,6 +46,7 @@ import httpx
 from dotenv import load_dotenv
 from supabase import create_client
 
+from store_db import fetch_all as fetch_product_rows
 from store_db import finish_run, save_products, start_run
 
 load_dotenv()
@@ -72,6 +82,7 @@ if ACCESS_KEY := os.environ.get("TALABAT_ACCESS_KEY", "").strip():
     HEADERS["X-AngryShopper-Key"] = ACCESS_KEY
 
 GTIN_RE = re.compile(r"0?(\d{12,13})")
+MIN_FULL_PRODUCTS = {"talabat": 6_000, "carrefour": 7_000}
 
 
 def gtin(attributes: list[dict[str, Any]]) -> str | None:
@@ -188,28 +199,97 @@ async def fetch_all(max_shelves: int | None = None) -> list[dict[str, Any]]:
     return list(products.values())
 
 
+async def fetch_source(
+    source: str,
+    *,
+    max_shelves: int | None = None,
+    max_products: int | None = None,
+    max_cost: float = 30,
+    known_products: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    if source == "apify":
+        from talabat_apify import fetch_all as fetch_apify
+
+        return await fetch_apify(BRANCH, max_products=max_products, max_cost=max_cost)
+    if source == "apify-maf":
+        from carrefour_apify import fetch_all as fetch_carrefour_apify
+
+        return await fetch_carrefour_apify(
+            known_products or [], max_products=max_products, max_cost=max_cost,
+        )
+    return await fetch_all(max_shelves)
+
+
+def validate_items(store: str, source: str, items: list[dict[str, Any]], max_products: int | None) -> None:
+    if not items:
+        raise RuntimeError("no products fetched")
+    minimum = MIN_FULL_PRODUCTS[store]
+    if source in {"apify", "apify-maf"} and max_products is None and len(items) < minimum:
+        raise RuntimeError(
+            f"incomplete {store} catalogue: {len(items)} products, expected at least {minimum}; "
+            "not recording this run as successful"
+        )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--store", choices=sorted(STOREFRONTS), default="talabat")
+    parser.add_argument("--source", choices=("web", "apify", "apify-maf"), default=None)
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--max-shelves", type=int, help="only fetch the first N shelves (testing)")
+    parser.add_argument("--max-shelves", type=int, help="web: only fetch the first N shelves (testing)")
+    parser.add_argument("--max-products", type=int, help="Apify: cap products for a small validation run")
+    parser.add_argument("--max-cost", type=float, default=30, help="Apify: hard USD spend cap per store run")
     args = parser.parse_args()
+    if args.max_products is not None and args.max_products <= 0:
+        parser.error("--max-products must be positive")
+    if args.source is None:
+        specific = "CARREFOUR_SOURCE" if args.store == "carrefour" else "TALABAT_SOURCE"
+        args.source = (
+            os.environ.get(specific, "").strip()
+            or os.environ.get("TALABAT_SOURCE", "").strip()
+            or "web"
+        )
+    if args.source == "apify-maf" and args.store != "carrefour":
+        parser.error("--source apify-maf is only valid with --store carrefour")
     global BRANCH
     BRANCH = STOREFRONTS[args.store]
 
+    db = None
+    vendor_id = None
+    known_products = None
+    if args.source == "apify-maf":
+        db = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
+        vendor_id = db.table("vendors").select("id").eq("slug", args.store).single().execute().data["id"]
+        known_products = fetch_product_rows(
+            db, "products",
+            "sku,barcode,title,brand,category,subcategory,url,image_url,price,original_price,in_stock,delisted_at",
+            key="sku", vendor_id=("eq", vendor_id),
+        )
+
     if args.dry_run:
-        items = asyncio.run(fetch_all(args.max_shelves))
+        try:
+            items = asyncio.run(fetch_source(
+                args.source, max_shelves=args.max_shelves,
+                max_products=args.max_products, max_cost=args.max_cost,
+                known_products=known_products,
+            ))
+            validate_items(args.store, args.source, items, args.max_products)
+        except Exception as e:
+            log.error("[%s] dry run failed: %s", BRANCH["label"], e)
+            return 1
         for p in items[:5]:
             log.info("  %s", p)
-        return 0 if items else 1
+        return 0
 
-    db = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
-    vendor_id = db.table("vendors").select("id").eq("slug", args.store).single().execute().data["id"]
+    if db is None:
+        db = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
+        vendor_id = db.table("vendors").select("id").eq("slug", args.store).single().execute().data["id"]
     run_id = start_run(db, vendor_id)
     try:
-        items = asyncio.run(fetch_all())
-        if not items:
-            raise RuntimeError("no products fetched")
+        items = asyncio.run(fetch_source(
+            args.source, max_cost=args.max_cost, known_products=known_products,
+        ))
+        validate_items(args.store, args.source, items, None)
         changes = save_products(db, BRANCH["label"], vendor_id, items)
         finish_run(db, run_id, products_seen=len(items), price_changes=changes)
         return 0

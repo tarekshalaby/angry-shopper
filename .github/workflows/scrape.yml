@@ -18,6 +18,11 @@ jobs:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
       TALABAT_ACCESS_KEY: ${{ secrets.TALABAT_ACCESS_KEY }}
+      # Optional source overrides. Empty/unset keeps the existing web scrapers.
+      TALABAT_SOURCE: ${{ vars.TALABAT_SOURCE }}
+      CARREFOUR_SOURCE: ${{ vars.CARREFOUR_SOURCE }}
+      APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+      APIFY_PROXY_COUNTRY: ${{ vars.APIFY_PROXY_COUNTRY }}
     steps:
       - uses: actions/checkout@v4
 

@@ -66,10 +66,14 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
     title match handles the rare changed storefront ID. Other new source products use their stable numeric ID with an
     empty barcode suffix; the Actor's `gtin` is only that ID, so no barcode is invented. Provider `CAR-2010` category
     errors are detected from the run log and retried in non-incremental batches of 20; unresolved errors fail the
-    run rather than silently delisting a category. New full runs use the Actor's incremental mode: the first run
-    builds a baseline, later runs emit changed and expired rows only, and unchanged listed products are carried
-    forward from Supabase. Set `APIFY_RUN_ID` to reuse a successful dry run's dataset for the production write
-    instead of starting and paying for another crawl; a comma-separated list merges a full run with its recovery runs.
+    run rather than silently delisting a category. New full runs use the Actor's incremental mode in independent
+    batches of 40 categories (40 + 40 + 11), each with its own `STATE_KEY-batch-N` state and one aggregate cost cap.
+    The Actor's baseline log message determines whether each batch is new. The first complete set of baselines is a
+    full snapshot; later runs emit changed and expired rows only, and unchanged listed products are carried forward
+    from Supabase. Mixed new/existing batch states also carry missing known products conservatively. Set
+    `APIFY_RUN_ID` to reuse a successful dry run's datasets for the production write instead of starting and paying
+    for another crawl; a comma-separated list merges batches or a full run with its recovery runs. Actor log markers
+    distinguish incremental delta replays (which carry unchanged products) from legacy non-incremental full snapshots.
   - Live Carrefour category run `zwZ3D8ZUaiyhQNIIX` on 22 Dec 2026 returned 50 rows in eight seconds and matched
     49 existing products (45 with preserved barcodes), current prices and stock. It cost $0.111 including platform
     usage and made no database writes. The first nine-root run `z2TAXJBa9GOS5PrrH` returned only 3,697 rows and
@@ -87,6 +91,19 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
     (zero changed rows, $0.010203). This confirms that unchanged rows need not be repurchased. Without incremental
     mode, the full snapshot's measured cost would be about **$1,226/month** at twice daily for 30 days; routine cost
     must instead be recorded from real delta runs. Small incremental tests are not a substitute for the full baseline.
+    GitHub Actions validation run `51151575366` established the incremental baseline with `AlaHeHMS4d0ZugQsP`
+    and recovery runs `MvENvmp3EOubs7jC1`, `oz1A3vKbD7RwXmafv` and `yBZe1cKI5IhHonOlJ`. The merged result
+    passed all category and count guards: 10,306 products and 160 price changes were written successfully. The
+    baseline and recoveries cost **$20.7943 including platform usage**.
+  - The original single incremental state was incomplete because non-incremental recovery runs cannot advance it.
+    Its replacement completed three independent baselines: `0XvSLSF5fOdSvsl8z` (4,729 active products),
+    `3Cz3WYY1U28bONg9E` (4,378) and `C0V5IKeVvF0bJZWbm` (1,087). All 91 categories passed without recovery. The
+    merged 10,194-product baseline cost **$20.5035 including platform usage** and wrote 52 products, 23 price changes
+    and 160 delistings. The first genuine full-state delta used `EMaw7rigY8RFOjnQB`, `X8KDTBv7aFHnTPfl5` and
+    `djEhkRO13Pjuhbtea`: 59 merged changed rows, 10,179 carried products and **$0.1853 including platform usage**.
+    At twice daily for 30 days, that measured delta is equivalent to **about $11.12/month** (actual cost varies with
+    changes). Replaying those exact three datasets into production wrote 59 products and seven new-price rows without
+    another crawl or losing the dry run's state-advancing changes.
   - After a successful full dry run and explicit cost approval, add the `APIFY_TOKEN` repo secret and set only the
     `CARREFOUR_SOURCE=apify-maf` repo variable. `TALABAT_SOURCE` and `APIFY_PROXY_COUNTRY` should remain unset until
     a Talabat source actually validates. Unset variables retain the existing `web` sources.

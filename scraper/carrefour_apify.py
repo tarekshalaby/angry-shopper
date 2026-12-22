@@ -28,7 +28,9 @@ RUN_TIMEOUT = 60 * 60
 FULL_CATALOGUE = 100_000
 MAX_CATEGORY_RETRIES = 3
 RECOVERY_BATCH_SIZE = 20
+INCREMENTAL_BATCH_SIZE = 40
 STATE_KEY = "angryshopper-carrefour-mafegy-v1"
+BASELINE_LOG_MESSAGE = "No prior state found — first run for these settings."
 # Small roots plus subcategories of larger roots. The provider silently truncates
 # categories above roughly 500 results, so querying only the nine roots loses most
 # of the store. Keep parents and their children out of the same list to avoid paying
@@ -77,6 +79,7 @@ def actor_input(
     category_ids: list[str] | None = None,
     *,
     incremental: bool | None = None,
+    state_key: str = STATE_KEY,
 ) -> dict[str, Any]:
     payload = {
         # Direct category URLs work for subcategories where the Actor's rayonIds
@@ -98,7 +101,7 @@ def actor_input(
     if incremental:
         payload.update({
             "incrementalMode": True,
-            "stateKey": STATE_KEY,
+            "stateKey": state_key,
             # Expired rows are needed to delist products; unchanged rows are carried
             # forward from our database instead of being purchased again.
             "emitUnchanged": False,
@@ -149,7 +152,59 @@ async def run_output(
     response = await client.get(f"/actor-runs/{run['id']}/log")
     response.raise_for_status()
     failed = failed_categories(response.text, category_ids)
+    run["_baseline"] = BASELINE_LOG_MESSAGE in response.text
+    run["_incremental"] = any(marker in response.text for marker in (
+        BASELINE_LOG_MESSAGE, "Loaded prior state:", "Incremental complete ",
+    ))
     return run, rows, failed
+
+
+def merge_rows(rows_by_id: dict[str, dict[str, Any]], rows: list[dict[str, Any]]) -> None:
+    for row in rows:
+        product_id = str(row.get("productId") or row.get("sku") or "")
+        if product_id:
+            rows_by_id[product_id] = row
+
+
+async def recover_failed_categories(
+    client: httpx.AsyncClient,
+    failed: list[str],
+    rows_by_id: dict[str, dict[str, Any]],
+    spent: float,
+    max_cost: float,
+) -> float:
+    """Recover only one batch's failures without advancing incremental state."""
+    pending = failed
+    while pending:
+        retry_ids = pending[:RECOVERY_BATCH_SIZE]
+        pending = pending[RECOVERY_BATCH_SIZE:]
+        for attempt in range(1, MAX_CATEGORY_RETRIES + 1):
+            remaining = max_cost - spent
+            if remaining <= 0:
+                raise RuntimeError("Apify MAF cost cap reached before failed categories could be retried")
+            log.warning(
+                "[CARREFOUR] Retrying %d failed categories (attempt %d/%d): %s",
+                len(retry_ids), attempt, MAX_CATEGORY_RETRIES, ", ".join(retry_ids),
+            )
+            await asyncio.sleep(min(30 * attempt, 60))
+            response = await client.post(
+                f"/acts/{ACTOR_ID}/runs",
+                params={"maxTotalChargeUsd": remaining},
+                json=actor_input(category_ids=retry_ids, incremental=False),
+            )
+            response.raise_for_status()
+            retry_run = response.json()["data"]
+            retry_run, retry_rows, failed = await run_output(client, retry_run, retry_ids)
+            spent += float(retry_run.get("usageTotalUsd") or 0)
+            merge_rows(rows_by_id, retry_rows)
+            if not failed:
+                break
+            retry_ids = failed
+        if failed:
+            raise RuntimeError(
+                f"Apify MAF categories still failed after {MAX_CATEGORY_RETRIES} retries: {', '.join(failed)}"
+            )
+    return spent
 
 
 def title_key(value: Any) -> str:
@@ -220,76 +275,77 @@ async def fetch_all(
             run_id.strip() for run_id in os.environ.get("APIFY_RUN_ID", "").split(",") if run_id.strip()
         ]
         incremental = not resume_run_ids and max_products is None
+        rows_by_id: dict[str, dict[str, Any]] = {}
+        batch_baselines: list[bool] = []
+        spent = 0
+        run: dict[str, Any] = {}
+
         if resume_run_ids:
+            # Explicit IDs may supply a legacy full snapshot plus recoveries, or
+            # incremental batch datasets being replayed for a production write.
+            # Log markers distinguish them without guessing from delta row counts.
             response = await client.get(f"/actor-runs/{resume_run_ids[0]}")
             response.raise_for_status()
             run = response.json()["data"]
             log.info("[CARREFOUR] Reconnecting to Apify MAF run %s", run["id"])
+            run, rows, failed = await run_output(client, run, ROOT_CATEGORY_IDS)
+            incremental = bool(run.get("_incremental"))
+            if incremental:
+                batch_baselines.append(bool(run.get("_baseline")))
+            spent += float(run.get("usageTotalUsd") or 0)
+            merge_rows(rows_by_id, rows)
+            for extra_run_id in resume_run_ids[1:]:
+                response = await client.get(f"/actor-runs/{extra_run_id}")
+                response.raise_for_status()
+                extra_run = response.json()["data"]
+                extra_run, extra_rows, _ = await run_output(client, extra_run, [])
+                if incremental and extra_run.get("_incremental"):
+                    batch_baselines.append(bool(extra_run.get("_baseline")))
+                spent += float(extra_run.get("usageTotalUsd") or 0)
+                merge_rows(rows_by_id, extra_rows)
+            if len(resume_run_ids) > 1:
+                failed = []
+            spent = await recover_failed_categories(client, failed, rows_by_id, spent, max_cost)
         else:
-            response = await client.post(
-                f"/acts/{ACTOR_ID}/runs",
-                params={"maxTotalChargeUsd": max_cost},
-                json=actor_input(max_products),
+            # A large single Actor run loses its later categories to repeated CAR-2010
+            # errors. Independent batches stay below that threshold and persist separate
+            # incremental states, so a later delta never forgets successful categories.
+            category_batches = (
+                [ROOT_CATEGORY_IDS] if max_products is not None else [
+                    ROOT_CATEGORY_IDS[start:start + INCREMENTAL_BATCH_SIZE]
+                    for start in range(0, len(ROOT_CATEGORY_IDS), INCREMENTAL_BATCH_SIZE)
+                ]
             )
-            response.raise_for_status()
-            run = response.json()["data"]
-            log.info("[CARREFOUR] Apify MAF run %s started (cost cap $%.2f)", run["id"], max_cost)
-
-        run, rows, failed = await run_output(client, run, ROOT_CATEGORY_IDS)
-        spent = float(run.get("usageTotalUsd") or 0)
-        rows_by_id = {
-            str(row.get("productId") or row.get("sku") or ""): row
-            for row in rows if row.get("productId") or row.get("sku")
-        }
-        # A comma-separated resume list explicitly supplies the recovery datasets
-        # after the first full run. Merge them without starting another paid crawl.
-        for extra_run_id in resume_run_ids[1:]:
-            response = await client.get(f"/actor-runs/{extra_run_id}")
-            response.raise_for_status()
-            extra_run = response.json()["data"]
-            extra_run, extra_rows, _ = await run_output(client, extra_run, [])
-            spent += float(extra_run.get("usageTotalUsd") or 0)
-            for row in extra_rows:
-                product_id = str(row.get("productId") or row.get("sku") or "")
-                if product_id:
-                    rows_by_id[product_id] = row
-        if len(resume_run_ids) > 1:
-            failed = []
-        pending = failed
-        while pending:
-            retry_ids = pending[:RECOVERY_BATCH_SIZE]
-            pending = pending[RECOVERY_BATCH_SIZE:]
-            for attempt in range(1, MAX_CATEGORY_RETRIES + 1):
+            for batch_number, category_ids in enumerate(category_batches, start=1):
                 remaining = max_cost - spent
                 if remaining <= 0:
-                    raise RuntimeError("Apify MAF cost cap reached before failed categories could be retried")
-                log.warning(
-                    "[CARREFOUR] Retrying %d failed categories (attempt %d/%d): %s",
-                    len(retry_ids), attempt, MAX_CATEGORY_RETRIES, ", ".join(retry_ids),
+                    raise RuntimeError("Apify MAF cost cap reached before all catalogue batches completed")
+                payload = actor_input(max_products) if max_products is not None else actor_input(
+                    category_ids=category_ids,
+                    incremental=True,
+                    state_key=f"{STATE_KEY}-batch-{batch_number}",
                 )
-                await asyncio.sleep(min(30 * attempt, 60))
                 response = await client.post(
                     f"/acts/{ACTOR_ID}/runs",
                     params={"maxTotalChargeUsd": remaining},
-                    json=actor_input(category_ids=retry_ids, incremental=False),
+                    json=payload,
                 )
                 response.raise_for_status()
-                retry_run = response.json()["data"]
-                retry_run, retry_rows, failed = await run_output(client, retry_run, retry_ids)
-                spent += float(retry_run.get("usageTotalUsd") or 0)
-                for row in retry_rows:
-                    product_id = str(row.get("productId") or row.get("sku") or "")
-                    if product_id:
-                        rows_by_id[product_id] = row
-                if not failed:
-                    break
-                retry_ids = failed
-            if failed:
-                raise RuntimeError(
-                    f"Apify MAF categories still failed after {MAX_CATEGORY_RETRIES} retries: {', '.join(failed)}"
+                run = response.json()["data"]
+                log.info(
+                    "[CARREFOUR] Apify MAF batch %d/%d run %s started "
+                    "(%d categories, remaining cost cap $%.2f)",
+                    batch_number, len(category_batches), run["id"], len(category_ids), remaining,
                 )
+                run, rows, failed = await run_output(client, run, category_ids)
+                spent += float(run.get("usageTotalUsd") or 0)
+                merge_rows(rows_by_id, rows)
+                if incremental:
+                    batch_baselines.append(bool(run.get("_baseline")))
+                spent = await recover_failed_categories(client, failed, rows_by_id, spent, max_cost)
+
         rows = list(rows_by_id.values())
-        log.info("[CARREFOUR] Apify MAF total spend across retries: $%.4f", spent)
+        log.info("[CARREFOUR] Apify MAF total spend across batches and retries: $%.4f", spent)
 
     products: dict[str, dict[str, Any]] = {}
     returned_ids: set[str] = set()
@@ -330,14 +386,11 @@ async def fetch_all(
         if parsed:
             products.setdefault(parsed["sku"], parsed)
 
-    # The first incremental run is a full baseline (all rows are NEW). Later runs
-    # contain only changes and expirations, so unchanged, currently-listed products
-    # must be carried forward. A resumed dry run is always a full, non-incremental
-    # snapshot and must not carry products missing from that snapshot.
-    baseline = not incremental or (
-        len(rows) >= 5_000
-        and all(str(row.get("changeType") or "").upper() in {"", "NEW"} for row in rows)
-    )
+    # Trust the Actor's own baseline log message, not row counts or change types.
+    # Only a complete set of first baselines is a full snapshot. Mixed new/existing
+    # batch states conservatively carry missing known products to avoid false delists.
+    # Explicit legacy resume runs remain non-incremental full snapshots.
+    baseline = not incremental or (bool(batch_baselines) and all(batch_baselines))
     carried = 0
     if incremental and not baseline:
         for product_id, old in known_by_id.items():

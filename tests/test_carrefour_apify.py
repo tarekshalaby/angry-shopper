@@ -197,6 +197,40 @@ class FetchTests(unittest.TestCase):
         self.assertEqual({item["sku"] for item in items}, {OLD["sku"], "999999_"})
         self.assertTrue(all(request.method == "GET" for request in requests))
 
+    def test_replays_incremental_delta_with_carry_forward_and_no_new_crawl(self):
+        unchanged = {**OLD, "sku": "512349_0000000000001"}
+        expired = {**OLD, "sku": "512350_0000000000002"}
+        requests = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            if request.url.path == "/v2/actor-runs/delta-run":
+                return httpx.Response(200, json={"data": {
+                    "id": "delta-run", "defaultDatasetId": "dataset-delta", "status": "SUCCEEDED",
+                }})
+            if request.url.path == "/v2/datasets/dataset-delta/items":
+                return httpx.Response(200, json=[
+                    {**ROW, "changeType": "UPDATED"},
+                    {"productId": "512350", "changeType": "EXPIRED"},
+                ])
+            if request.url.path == "/v2/actor-runs/delta-run/log":
+                return httpx.Response(200, text=(
+                    'Loaded prior state: 2 active products\nIncremental complete {"emitted":2}'
+                ))
+            return httpx.Response(500)
+
+        async def run_test():
+            with patch.dict(os.environ, {"APIFY_TOKEN": "test-token", "APIFY_RUN_ID": "delta-run"}):
+                return await carrefour_apify.fetch_all(
+                    [OLD, unchanged, expired], transport=httpx.MockTransport(handler),
+                )
+
+        items = asyncio.run(run_test())
+        by_sku = {item["sku"]: item for item in items}
+        self.assertEqual(set(by_sku), {OLD["sku"], unchanged["sku"]})
+        self.assertEqual(by_sku[OLD["sku"]]["price"], 55.99)
+        self.assertTrue(all(request.method == "GET" for request in requests))
+
     def test_validation_cap_does_not_truncate_existing_product_mapping(self):
         def handler(request: httpx.Request) -> httpx.Response:
             if request.method == "POST":
@@ -300,7 +334,10 @@ class FetchTests(unittest.TestCase):
             return httpx.Response(500)
 
         async def run_test():
-            with patch.dict(os.environ, {"APIFY_TOKEN": "test-token"}):
+            with (
+                patch.dict(os.environ, {"APIFY_TOKEN": "test-token"}),
+                patch.object(carrefour_apify, "ROOT_CATEGORY_IDS", ["one"]),
+            ):
                 return await carrefour_apify.fetch_all(
                     [OLD, unchanged, expired, delisted], transport=httpx.MockTransport(handler),
                 )
@@ -310,6 +347,144 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(set(by_sku), {OLD["sku"], unchanged["sku"]})
         self.assertEqual(by_sku[OLD["sku"]]["price"], 55.99)
         self.assertEqual(by_sku[unchanged["sku"]]["price"], unchanged["price"])
+
+    def test_batches_have_bounded_sizes_distinct_states_and_shared_cap(self):
+        posts = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "POST":
+                posts.append({
+                    "payload": json.loads(request.content),
+                    "cap": float(request.url.params["maxTotalChargeUsd"]),
+                })
+                number = len(posts)
+                return httpx.Response(201, json={"data": {
+                    "id": f"run-{number}", "defaultDatasetId": f"dataset-{number}",
+                    "status": "SUCCEEDED", "usageTotalUsd": 0.2,
+                }})
+            if request.url.path.endswith("/log"):
+                return httpx.Response(200, text=carrefour_apify.BASELINE_LOG_MESSAGE)
+            if request.url.path.startswith("/v2/datasets/"):
+                return httpx.Response(200, json=[ROW])
+            return httpx.Response(500)
+
+        async def run_test():
+            with (
+                patch.dict(os.environ, {"APIFY_TOKEN": "test-token"}),
+                patch.object(carrefour_apify, "ROOT_CATEGORY_IDS", ["a", "b", "c", "d", "e"]),
+                patch.object(carrefour_apify, "INCREMENTAL_BATCH_SIZE", 2),
+            ):
+                return await carrefour_apify.fetch_all(
+                    [OLD], max_cost=1, transport=httpx.MockTransport(handler),
+                )
+
+        items = asyncio.run(run_test())
+        self.assertEqual(len(items), 1)
+        self.assertEqual([len(post["payload"]["categoryUrls"]) for post in posts], [2, 2, 1])
+        self.assertEqual(
+            [post["payload"]["stateKey"] for post in posts],
+            [f"{carrefour_apify.STATE_KEY}-batch-{number}" for number in (1, 2, 3)],
+        )
+        for post, expected_cap in zip(posts, (1, 0.8, 0.6)):
+            self.assertAlmostEqual(post["cap"], expected_cap)
+
+    def test_aggregate_cost_cap_stops_before_starting_another_batch(self):
+        posts = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "POST":
+                posts.append(json.loads(request.content))
+                number = len(posts)
+                return httpx.Response(201, json={"data": {
+                    "id": f"run-{number}", "defaultDatasetId": f"dataset-{number}",
+                    "status": "SUCCEEDED", "usageTotalUsd": 0.6,
+                }})
+            if request.url.path.endswith("/log"):
+                return httpx.Response(200, text=carrefour_apify.BASELINE_LOG_MESSAGE)
+            if request.url.path.startswith("/v2/datasets/"):
+                return httpx.Response(200, json=[])
+            return httpx.Response(500)
+
+        async def run_test():
+            with (
+                patch.dict(os.environ, {"APIFY_TOKEN": "test-token"}),
+                patch.object(carrefour_apify, "ROOT_CATEGORY_IDS", ["one", "two", "three"]),
+                patch.object(carrefour_apify, "INCREMENTAL_BATCH_SIZE", 1),
+            ):
+                return await carrefour_apify.fetch_all(
+                    [OLD], max_cost=1, transport=httpx.MockTransport(handler),
+                )
+
+        with self.assertRaisesRegex(RuntimeError, "cost cap"):
+            asyncio.run(run_test())
+        self.assertEqual(len(posts), 2)
+
+    def test_complete_first_baselines_do_not_carry_missing_products(self):
+        unchanged = {**OLD, "sku": "512349_0000000000001"}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "POST":
+                number = 1 if not hasattr(handler, "calls") else handler.calls + 1
+                handler.calls = number
+                return httpx.Response(201, json={"data": {
+                    "id": f"run-{number}", "defaultDatasetId": f"dataset-{number}",
+                    "status": "SUCCEEDED",
+                }})
+            if request.url.path.endswith("/log"):
+                return httpx.Response(200, text=carrefour_apify.BASELINE_LOG_MESSAGE)
+            if request.url.path == "/v2/datasets/dataset-1/items":
+                return httpx.Response(200, json=[{**ROW, "changeType": "NEW"}])
+            if request.url.path == "/v2/datasets/dataset-2/items":
+                return httpx.Response(200, json=[])
+            return httpx.Response(500)
+
+        async def run_test():
+            with (
+                patch.dict(os.environ, {"APIFY_TOKEN": "test-token"}),
+                patch.object(carrefour_apify, "ROOT_CATEGORY_IDS", ["one", "two"]),
+                patch.object(carrefour_apify, "INCREMENTAL_BATCH_SIZE", 1),
+            ):
+                return await carrefour_apify.fetch_all(
+                    [OLD, unchanged], transport=httpx.MockTransport(handler),
+                )
+
+        items = asyncio.run(run_test())
+        self.assertEqual([item["sku"] for item in items], [OLD["sku"]])
+
+    def test_mixed_batch_baselines_conservatively_carry_missing_products(self):
+        unchanged = {**OLD, "sku": "512349_0000000000001"}
+        posts = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "POST":
+                posts.append(json.loads(request.content))
+                number = len(posts)
+                return httpx.Response(201, json={"data": {
+                    "id": f"run-{number}", "defaultDatasetId": f"dataset-{number}",
+                    "status": "SUCCEEDED",
+                }})
+            if request.url.path == "/v2/actor-runs/run-1/log":
+                return httpx.Response(200, text=carrefour_apify.BASELINE_LOG_MESSAGE)
+            if request.url.path == "/v2/actor-runs/run-2/log":
+                return httpx.Response(200, text='Searching ""…')
+            if request.url.path == "/v2/datasets/dataset-1/items":
+                return httpx.Response(200, json=[{**ROW, "changeType": "NEW"}])
+            if request.url.path == "/v2/datasets/dataset-2/items":
+                return httpx.Response(200, json=[])
+            return httpx.Response(500)
+
+        async def run_test():
+            with (
+                patch.dict(os.environ, {"APIFY_TOKEN": "test-token"}),
+                patch.object(carrefour_apify, "ROOT_CATEGORY_IDS", ["one", "two"]),
+                patch.object(carrefour_apify, "INCREMENTAL_BATCH_SIZE", 1),
+            ):
+                return await carrefour_apify.fetch_all(
+                    [OLD, unchanged], transport=httpx.MockTransport(handler),
+                )
+
+        items = asyncio.run(run_test())
+        self.assertEqual({item["sku"] for item in items}, {OLD["sku"], unchanged["sku"]})
 
     def test_reuses_exact_title_and_adds_stable_new_source_identities(self):
         renamed = {**OLD, "sku": "1_0000000000001", "title": "Renamed old product"}

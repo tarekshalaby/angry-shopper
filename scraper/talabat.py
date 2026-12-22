@@ -22,9 +22,10 @@ Sources (--source, or TALABAT_SOURCE / CARREFOUR_SOURCE):
                  numeric product ID and preserves SKUs, barcodes and missing stable fields.
                  Large roots are split because the provider truncates them; direct subcategory
                  URLs also avoid errors from its rayonIds route. Failed categories are retried
-                 in batches of 20. Incremental runs buy only changed/expired rows and carry
-                 unchanged products forward from the database. APIFY_RUN_ID reuses a dry run
-                 for the production write (see CLAUDE.md).
+                 in batches of 20. Incremental runs use three independent 40/40/11-category
+                 states, buy only changed/expired rows and carry unchanged products forward
+                 from the database. APIFY_RUN_ID safely replays a dry run's full or delta
+                 datasets for the production write (see CLAUDE.md).
 
 Usage:
     python scraper/talabat.py [--store talabat|carrefour] [--source web|apify|apify-maf] [--dry-run]

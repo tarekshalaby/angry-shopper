@@ -35,7 +35,8 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
   results; above that (Seoudi) the scraper walks top-level categories instead.
 - talabat.com blocks scripts from the developer's home network. It answered honestly-identified requests from
   GitHub Actions until 14 Dec 2026; since then all its grocery pages and JSON return a Cloudflare browser
-  challenge (403) there too (the home page and sitemap don't), so Talabat Mart and Carrefour are stale and hidden.
+  challenge (403) there too (the home page and sitemap don't). Talabat Mart therefore remains stale and hidden;
+  Carrefour has been restored through its separate direct source below.
   `talabat.py` still sends the secret `TALABAT_ACCESS_KEY` as an `X-AngryShopper-Key` header in case Talabat adds
   an exception. Never disguise requests (browser headers, borrowed cookies, driving a real browser) to get past
   a block. The Android app's `api.talabat.com/grocery/` routes also returned 403 in Dec 2026, and the existing
@@ -51,7 +52,11 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
     and `0txPuupxW4pTArafl`, the latter with Egypt residential proxy) both returned `status: blocked` with zero
     categories/products for Dokki, so that full-catalogue option is also unusable. **This route is not fixed and must
     not be enabled as though it were.** `APIFY_PROXY_COUNTRY=EG` selects the residential proxy and adds cost. Do not
-    enable `monitorMode`: the database needs the whole catalogue.
+    enable `monitorMode`: the database needs the whole catalogue. The remaining candidate is Cairo-based ComCrush:
+    its public site offers current Talabat Mart coverage, raw CSV exports and early API/data-feed access, but only
+    after a demo/access request to `hello@comcrush.com`. No contact has been made and no Dokki sample has been
+    validated. Any future feed must prove branch `613174`, area `8208`, existing SKUs/barcodes and roughly 8,000
+    genuine products before it can replace the web source.
   - `scraper/carrefour_apify.py` uses `blackfalcondata/carrefour-maf-scraper` (`market=mafegy`) with small
     `categoryUrls` covering groceries, baby/pet products, beauty/personal care and household goods. Large categories
     must be split because the provider silently truncates them at roughly 500 rows. Direct category URLs also work

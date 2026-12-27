@@ -201,6 +201,18 @@ def start_run(db: Client, vendor_id: str) -> str:
     return db.table("scrape_runs").insert({"vendor_id": vendor_id}).execute().data[0]["id"]
 
 
+def hours_since_success(db: Client, vendor_id: str) -> float | None:
+    """Hours since this store's last successful scrape finished (None if there is none)."""
+    rows = with_retries(lambda: (
+        db.table("scrape_runs").select("finished_at").eq("vendor_id", vendor_id).eq("status", "done")
+        .order("finished_at", desc=True).limit(1).execute().data
+    ))
+    if not rows:
+        return None
+    finished = datetime.fromisoformat(rows[0]["finished_at"].replace("Z", "+00:00"))
+    return (datetime.now(timezone.utc) - finished).total_seconds() / 3600
+
+
 def finish_run(
     db: Client, run_id: str, *, products_seen: int = 0, price_changes: int = 0, error: str | None = None
 ) -> None:

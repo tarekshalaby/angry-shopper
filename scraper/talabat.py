@@ -48,7 +48,7 @@ from dotenv import load_dotenv
 from supabase import create_client
 
 from store_db import fetch_all as fetch_product_rows
-from store_db import finish_run, save_products, start_run
+from store_db import finish_run, hours_since_success, save_products, start_run
 
 load_dotenv()
 
@@ -240,6 +240,8 @@ def main() -> int:
     parser.add_argument("--max-shelves", type=int, help="web: only fetch the first N shelves (testing)")
     parser.add_argument("--max-products", type=int, help="Apify: cap products for a small validation run")
     parser.add_argument("--max-cost", type=float, default=30, help="Apify: hard USD spend cap per store run")
+    parser.add_argument("--min-hours", type=float, default=0,
+                        help="skip (successfully) if the last good scrape finished less than this many hours ago")
     args = parser.parse_args()
     if args.max_products is not None and args.max_products <= 0:
         parser.error("--max-products must be positive")
@@ -261,6 +263,14 @@ def main() -> int:
     if args.source == "apify-maf":
         db = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
         vendor_id = db.table("vendors").select("id").eq("slug", args.store).single().execute().data["id"]
+        # Every changed row is billed, so scheduled runs buy one delta a day. Going by the last
+        # success (not the clock) means a failed morning crawl is retried in the evening.
+        if args.min_hours > 0 and not args.dry_run:
+            hours = hours_since_success(db, vendor_id)
+            if hours is not None and hours < args.min_hours:
+                log.info("[%s] last good scrape was %.1f h ago (under %g h): not paying for another",
+                         BRANCH["label"], hours, args.min_hours)
+                return 0
         known_products = fetch_product_rows(
             db, "products",
             "sku,barcode,title,brand,category,subcategory,url,image_url,price,original_price,in_stock,delisted_at",

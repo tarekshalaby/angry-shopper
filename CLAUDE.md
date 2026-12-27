@@ -1,6 +1,6 @@
 # AngryShopper — CLAUDE.md
 
-Grocery price comparison for Cairo, Egypt. Scrapes supermarket websites twice a day, matches the
+Grocery price comparison for Cairo, Egypt. Scrapes supermarket websites twice a day (Carrefour once), matches the
 same product across stores (by barcode), and shows where it's cheapest plus price history.
 
 ---
@@ -107,6 +107,14 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
     (`c46892b`) then completed batches `fLrQaLpeLgKbF1rGd`, `kyTQRpuEj25zUYaCl` and `WuGa7XK67g9raBqx9` for
     **$0.1004**; database run `29e42be8-eba3-4ea1-8a7a-99634b8dcb99` finished `done` with 10,244 products and no
     errors. The overall Actions job also runs unrelated stores and can still fail on Talabat's blocked web source.
+  - **The ~$11/month estimate above was wrong.** The ten scheduled deltas of 23–27 Dec 2026 cost $11.65; the last nine
+    averaged $0.94, about $56/month at twice daily. Each returned row costs $0.002, so the bill follows how many rows
+    changed. Since 28 Dec scheduled runs therefore read Carrefour once a day: `--min-hours 18` (`CARREFOUR_ARGS` in
+    scrape.yml) skips the crawl if the last good one is newer, so a failed morning crawl is retried in the evening.
+    Manual runs always crawl.
+  - **Open problem: nothing is ever delisted.** Eleven deltas (22–27 Dec) had 0 `EXPIRED` rows although `emitExpired` is
+    on, while listed products grew from 10,244 to 12,036 (836 new, the rest delisted ones that came back). Cause not yet
+    known. Each run now logs its rows by change type and the provider's own state summary; look there first.
   - After a successful full dry run and explicit cost approval, add the `APIFY_TOKEN` repo secret and set only the
     `CARREFOUR_SOURCE=apify-maf` repo variable. `TALABAT_SOURCE` and `APIFY_PROXY_COUNTRY` should remain unset until
     a Talabat source actually validates. Unset variables retain the existing `web` sources.

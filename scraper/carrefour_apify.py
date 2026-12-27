@@ -12,6 +12,7 @@ import asyncio
 import logging
 import os
 import re
+from collections import Counter
 from typing import Any
 
 import httpx
@@ -31,6 +32,7 @@ RECOVERY_BATCH_SIZE = 20
 INCREMENTAL_BATCH_SIZE = 40
 STATE_KEY = "angryshopper-carrefour-mafegy-v1"
 BASELINE_LOG_MESSAGE = "No prior state found — first run for these settings."
+STATE_LOG_MARKERS = (BASELINE_LOG_MESSAGE, "Loaded prior state:", "Incremental complete ")
 # Small roots plus subcategories of larger roots. The provider silently truncates
 # categories above roughly 500 results, so querying only the nine roots loses most
 # of the store. Keep parents and their children out of the same list to avoid paying
@@ -153,9 +155,19 @@ async def run_output(
     response.raise_for_status()
     failed = failed_categories(response.text, category_ids)
     run["_baseline"] = BASELINE_LOG_MESSAGE in response.text
-    run["_incremental"] = any(marker in response.text for marker in (
-        BASELINE_LOG_MESSAGE, "Loaded prior state:", "Incremental complete ",
-    ))
+    run["_incremental"] = any(marker in response.text for marker in STATE_LOG_MARKERS)
+    if run["_incremental"]:
+        # What the provider billed us for, and its own summary: without these a run that
+        # never reports an expired product looks the same as one where nothing expired.
+        kinds = Counter(str(row.get("changeType") or "none").upper() for row in rows)
+        log.info("[CARREFOUR] Apify MAF run %s rows by change type: %s", run["id"],
+                 ", ".join(f"{kind} {n}" for kind, n in sorted(kinds.items())) or "no rows")
+        for line in response.text.splitlines():
+            if any(marker in line for marker in STATE_LOG_MARKERS):
+                log.info("[CARREFOUR] provider: %s", line.strip()[:300])
+        if kinds["NONE"]:
+            log.warning("[CARREFOUR] %d incremental rows have no changeType; expired products among "
+                        "them would be read as still listed", kinds["NONE"])
     return run, rows, failed
 
 

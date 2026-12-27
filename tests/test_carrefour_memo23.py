@@ -1,0 +1,161 @@
+import asyncio
+import json
+import os
+import sys
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scraper"))
+
+import carrefour_apify
+import carrefour_memo23 as memo23
+
+SITE = "https://www.carrefouregypt.com/mafegy/en"
+PHOTO = "https://cdn.mafrservices.com/1_main.jpg"
+SAVED = datetime(2026, 12, 27, 12, tzinfo=timezone.utc)
+
+
+def known(number, **extra):
+    return {
+        "sku": f"{number}_622{number}", "barcode": f"622{number}", "title": f"Product {number}", "brand": "Brand",
+        "category": "Dairy", "subcategory": "Milk", "url": f"{SITE}/x/p/{number}", "image_url": f"{PHOTO}?im=Resize=300",
+        "price": 10.0, "original_price": 10.0, "in_stock": True, "delisted_at": None, **extra,
+    }
+
+
+def row(number, price=12.0, **extra):
+    return {
+        "productId": str(number), "name": f"Product {number}", "brand": "Brand", "price": price, "originalPrice": None,
+        "inStock": True, "productUrl": f"{SITE}/x/p/{number}", "imageUrl": PHOTO, **extra,
+    }
+
+
+def log_text(before, after, watchlist=memo23.WATCHLIST):
+    return (f"[WATCH] {before} EG products remembered (carrefour-price-watch-{watchlist})\n"
+            f"[WATCH] EG memory now holds {after} products\n")
+
+
+class FakeApify:
+    """`past` runs are newest first: (id, startedAt, rows, log)."""
+
+    def __init__(self, rows, log, *, summary=None, past=()):
+        self.data = {"now": (rows, log), **{p[0]: (p[2], p[3]) for p in past}}
+        self.past = past
+        self.summary = {"lookups": [], "failed": [], "notFound": [], "stoppedAtLimit": False, **(summary or {})}
+        self.started = []
+
+    def run(self, run_id, started="2026-12-28T10:00:00.000Z"):
+        return {"id": run_id, "status": "SUCCEEDED", "startedAt": started, "defaultDatasetId": run_id,
+                "defaultKeyValueStoreId": run_id, "usageTotalUsd": 0.1}
+
+    def __call__(self, request):
+        path = request.url.path.removeprefix("/v2")
+        if request.method == "POST":
+            self.started.append((path, json.loads(request.content), float(request.url.params["maxTotalChargeUsd"])))
+            return httpx.Response(201, json={"data": self.run("now")})
+        if path == f"/acts/{memo23.CHANGES_ACTOR}/runs":
+            return httpx.Response(200, json={"data": {"items": [self.run(p[0], p[1]) for p in self.past]}})
+        if path.startswith("/datasets/"):
+            return httpx.Response(200, json=self.data[path.split("/")[2]][0])
+        if path.endswith("/log"):
+            return httpx.Response(200, text=self.data[path.split("/")[2]][1])
+        if path.endswith("/records/SUMMARY"):
+            return httpx.Response(200, json=self.summary)
+        return httpx.Response(404)
+
+
+def fetch(api, products, **options):
+    options = {"last_success": SAVED, **options}
+    with patch.dict(os.environ, {"APIFY_TOKEN": "t"}), patch.object(carrefour_apify, "POLL_INTERVAL", 0):
+        items = asyncio.run(memo23.fetch_all(products, transport=httpx.MockTransport(api), **options))
+    return {item["sku"]: item for item in items}
+
+
+class ChangesTests(unittest.TestCase):
+    def test_updates_changed_products_and_keeps_the_rest(self):
+        api = FakeApify([row(1, originalPrice=15.0), row(9)], log_text(3, 4))
+        items = fetch(api, [known(1), known(2), known(3, delisted_at="2026-12-01")])
+        self.assertEqual(set(items), {"1_6221", "2_6222", "9_"})
+        self.assertEqual((items["1_6221"]["price"], items["1_6221"]["original_price"]), (12.0, 15.0))
+        self.assertEqual({k: items["1_6221"][k] for k in ("barcode", "category", "image_url")},
+                         {k: known(1)[k] for k in ("barcode", "category", "image_url")})
+        self.assertEqual(items["2_6222"]["price"], 10.0)
+        path, body, cap = api.started[0]
+        self.assertIn("memo23", path)
+        self.assertEqual(cap, memo23.CHANGES_MAX_COST)
+        self.assertTrue(body["changesOnly"])
+        self.assertEqual(len(body["startUrls"]), len(carrefour_apify.ROOT_CATEGORY_IDS))
+
+    def test_first_reading_delists_what_is_missing(self):
+        items = fetch(FakeApify([row(1), row(2)], log_text(0, 2)), [known(1), known(2), known(3)])
+        self.assertEqual(set(items), {"1_6221", "2_6222"})
+
+    def test_incomplete_first_reading_delists_nothing(self):
+        for summary in ({"failed": ["FEGY1"]}, {"stoppedAtLimit": True}):
+            items = fetch(FakeApify([row(1)], log_text(0, 1), summary=summary), [known(1), known(2)])
+            self.assertEqual(set(items), {"1_6221", "2_6222"})
+
+    def test_saves_rows_of_paid_runs_that_never_reached_the_database(self):
+        past = [("lost", "2026-12-27T20:00:00.000Z", [row(1, 11.0), row(2, 11.0)], log_text(2, 2)),
+                ("saved", "2026-12-27T09:00:00.000Z", [row(3, 99.0)], log_text(2, 2))]
+        items = fetch(FakeApify([row(2, 13.0)], log_text(4, 4), past=past), [known(1), known(2), known(3)])
+        self.assertEqual({sku: item["price"] for sku, item in items.items()},
+                         {"1_6221": 11.0, "2_6222": 13.0, "3_6223": 10.0})
+
+    def test_stops_paying_when_the_watchlist_is_forgotten(self):
+        past = [("b", "2026-12-27T20:00:00.000Z", [], log_text(0, 2800)),
+                ("other", "2026-12-27T15:00:00.000Z", [], log_text(1, 1, "angryshopper-test-1")),
+                ("a", "2026-12-27T09:00:00.000Z", [], log_text(11000, 11000))]
+        api = FakeApify([], log_text(0, 0), past=past)
+        with self.assertRaisesRegex(RuntimeError, "forgot its watchlist"):
+            fetch(api, [known(1)])
+        self.assertEqual(api.started, [])
+        fetch(api, [known(1)], max_cost=20)
+        self.assertEqual(api.started[0][2], 20)
+
+    def test_setting_up_the_watchlist_is_not_mistaken_for_forgetting(self):
+        past = [("full", "2026-12-28T01:00:00.000Z", [], log_text(1, 11000)),
+                ("seed", "2026-12-28T00:50:00.000Z", [], log_text(0, 1))]
+        self.assertEqual(len(FakeApifyRun(past).started), 1)
+
+    def test_new_id_takes_over_only_a_delisted_namesake(self):
+        moved = row(9, name="Product 1")
+        self.assertEqual(set(fetch(FakeApify([moved], log_text(5, 5)), [known(1)])), {"1_6221", "9_"})
+        gone = known(1, delisted_at="2026-12-01")
+        self.assertEqual(set(fetch(FakeApify([moved], log_text(5, 5)), [gone, known(2)])), {"1_6221", "2_6222"})
+
+
+def FakeApifyRun(past):
+    api = FakeApify([], log_text(11000, 11000), past=past)
+    fetch(api, [known(1)])
+    return api
+
+
+class FullReadTests(unittest.TestCase):
+    def item(self, number, **extra):
+        return {"id": str(number), "name": f"Product {number}", "brand": "brand", "price": 12, "originalPrice": "15.00",
+                "inStock": True, "stockLevel": "inStock", "stockQty": None, "categoryId": "FEGY1000000",
+                "url": f"{SITE}/x/p/{number}?offer=o", "image": f"{PHOTO}?im=Resize=(300,300)", **extra}
+
+    def test_lists_exactly_what_was_read_and_keeps_low_stock_available(self):
+        api = FakeApify([self.item(1), self.item(2, inStock=False, stockLevel="lowStock", stockQty=4),
+                         self.item(4, inStock=False, stockLevel="outOfStock")], '{"requestsFailed":0}')
+        items = fetch(api, [known(1), known(2), known(3), known(4)], full=True)
+        self.assertEqual({sku: item["in_stock"] for sku, item in items.items()},
+                         {"1_6221": True, "2_6222": True, "4_6224": False})
+        self.assertEqual({k: items["1_6221"][k] for k in ("brand", "url", "image_url", "price", "original_price")},
+                         {**{k: known(1)[k] for k in ("brand", "url", "image_url")}, "price": 12.0, "original_price": 15.0})
+        self.assertEqual(api.started[0][2], memo23.FULL_MAX_COST)
+
+    def test_missed_pages_are_an_error(self):
+        for text in ('{"requestsFailed":2}', "killed"):
+            with self.assertRaisesRegex(RuntimeError, "missed pages"):
+                fetch(FakeApify([self.item(1)], text), [known(1), known(2)], full=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

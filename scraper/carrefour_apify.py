@@ -9,6 +9,7 @@ source products use their stable numeric ID with an empty barcode suffix; the Ac
 """
 
 import asyncio
+import hashlib
 import logging
 import os
 import re
@@ -171,11 +172,37 @@ async def run_output(
     return run, rows, failed
 
 
-def merge_rows(rows_by_id: dict[str, dict[str, Any]], rows: list[dict[str, Any]]) -> None:
+def listing_id(product_id: str) -> str:
+    """The provider's `listingId`, the only identifier on its EXPIRED rows."""
+    return hashlib.sha256(f"carrefour-maf:{product_id}".encode()).hexdigest()
+
+
+def is_expired(row: dict[str, Any]) -> bool:
+    return str(row.get("changeType") or "").upper() == "EXPIRED"
+
+
+def merge_rows(
+    rows_by_id: dict[str, dict[str, Any]], rows: list[dict[str, Any]], *, chronological: bool = False,
+) -> None:
+    """Add rows keyed by listing ID. EXPIRED rows have no product ID or other details.
+
+    Within one crawl a listed row beats an expired one: the product moved to another batch's
+    category, or its category failed and was recovered. Replayed runs span several crawls,
+    so there (`chronological`) the later row wins.
+    """
     for row in rows:
         product_id = str(row.get("productId") or row.get("sku") or "")
-        if product_id:
-            rows_by_id[product_id] = row
+        key = listing_id(product_id) if product_id else str(row.get("listingId") or "")
+        if not key or (key in rows_by_id and is_expired(row) and not chronological):
+            continue
+        rows_by_id[key] = row
+
+
+def current_product_id(old: dict[str, Any]) -> str:
+    """Carrefour's present ID for a stored product: its URL's, since the storefront ID can change
+    while we keep the SKU; the SKU's prefix for rows without a Carrefour URL."""
+    match = re.search(r"carrefouregypt\.com/.*/p/(\d+)", old.get("url") or "")
+    return match.group(1) if match else old["sku"].split("_", 1)[0]
 
 
 async def recover_failed_categories(
@@ -269,6 +296,7 @@ async def fetch_all(
             known_by_id.setdefault(product_id, row)
     if not known_by_id:
         raise RuntimeError("no existing Carrefour product IDs are available to refresh")
+    known_by_listing = {listing_id(current_product_id(row)): row for row in known_by_id.values()}
     known_by_title: dict[str, list[dict[str, Any]]] = {}
     for row in known_products:
         if key := title_key(row.get("title")):
@@ -305,7 +333,7 @@ async def fetch_all(
             if incremental:
                 batch_baselines.append(bool(run.get("_baseline")))
             spent += float(run.get("usageTotalUsd") or 0)
-            merge_rows(rows_by_id, rows)
+            merge_rows(rows_by_id, rows, chronological=True)
             for extra_run_id in resume_run_ids[1:]:
                 response = await client.get(f"/actor-runs/{extra_run_id}")
                 response.raise_for_status()
@@ -314,7 +342,7 @@ async def fetch_all(
                 if incremental and extra_run.get("_incremental"):
                     batch_baselines.append(bool(extra_run.get("_baseline")))
                 spent += float(extra_run.get("usageTotalUsd") or 0)
-                merge_rows(rows_by_id, extra_rows)
+                merge_rows(rows_by_id, extra_rows, chronological=True)
             if len(resume_run_ids) > 1:
                 failed = []
             spent = await recover_failed_categories(client, failed, rows_by_id, spent, max_cost)
@@ -362,20 +390,30 @@ async def fetch_all(
     products: dict[str, dict[str, Any]] = {}
     returned_ids: set[str] = set()
     deferred: list[tuple[str, dict[str, Any]]] = []
-    expired = 0
-    for row in rows:
+    expired_skus: set[str] = set()
+    unknown_expired = 0
+    for key, row in rows_by_id.items():
+        if is_expired(row):
+            if old := known_by_listing.get(key):
+                expired_skus.add(old["sku"])
+            else:
+                unknown_expired += 1
+            continue
         product_id = str(row.get("productId") or row.get("sku") or "")
         returned_ids.add(product_id)
-        if str(row.get("changeType") or "").upper() == "EXPIRED":
-            expired += 1
-            continue
-        old = known_by_id.get(product_id)
+        old = known_by_id.get(product_id) or known_by_listing.get(key)
         if not old:
             deferred.append((product_id, row))
             continue
         parsed = parse_item(row, old)
         if parsed:
             products.setdefault(parsed["sku"], parsed)
+
+    # Trust the Actor's own baseline log message, not row counts or change types.
+    # Only a complete set of first baselines is a full snapshot. Mixed new/existing
+    # batch states conservatively carry missing known products to avoid false delists.
+    # Explicit legacy resume runs remain non-incremental full snapshots.
+    baseline = not incremental or (bool(batch_baselines) and all(batch_baselines))
 
     # Numeric IDs preserve old identities first. For the rare storefront ID change,
     # an unambiguous exact normalized title can preserve the old SKU too. Genuinely
@@ -386,6 +424,10 @@ async def fetch_all(
     for product_id, row in deferred:
         candidates = known_by_title.get(title_key(row.get("title") or row.get("name")), [])
         old = candidates[0] if len(candidates) == 1 and candidates[0]["sku"] not in products else None
+        # A delta doesn't mention unchanged products, so there a namesake that hasn't expired is
+        # still on sale: this is a second product, not the same one under a new ID.
+        if old and not baseline and not old.get("delisted_at") and old["sku"] not in expired_skus:
+            old = None
         if old:
             title_matched += 1
         else:
@@ -398,15 +440,11 @@ async def fetch_all(
         if parsed:
             products.setdefault(parsed["sku"], parsed)
 
-    # Trust the Actor's own baseline log message, not row counts or change types.
-    # Only a complete set of first baselines is a full snapshot. Mixed new/existing
-    # batch states conservatively carry missing known products to avoid false delists.
-    # Explicit legacy resume runs remain non-incremental full snapshots.
-    baseline = not incremental or (bool(batch_baselines) and all(batch_baselines))
     carried = 0
     if incremental and not baseline:
         for product_id, old in known_by_id.items():
-            if product_id in returned_ids or old.get("delisted_at"):
+            if (product_id in returned_ids or old["sku"] in products or old["sku"] in expired_skus
+                    or old.get("delisted_at")):
                 continue
             products[old["sku"]] = {
                 key: old.get(key) for key in (
@@ -421,7 +459,7 @@ async def fetch_all(
     with_barcode = sum(1 for product in products.values() if product["barcode"])
     log.info(
         "[CARREFOUR] Apify MAF refreshed %d products (%d with barcodes) from %d rows; "
-        "%d carried, %d expired, %d title-matched, %d new identities; baseline=%s",
-        len(products), with_barcode, len(rows), carried, expired, title_matched, new_identities, baseline,
+        "%d carried, %d expired (%d unknown), %d title-matched, %d new identities; baseline=%s",
+        len(products), with_barcode, len(rows), carried, len(expired_skus) + unknown_expired, unknown_expired, title_matched, new_identities, baseline,
     )
     return list(products.values())

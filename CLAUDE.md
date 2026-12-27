@@ -107,14 +107,18 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
     (`c46892b`) then completed batches `fLrQaLpeLgKbF1rGd`, `kyTQRpuEj25zUYaCl` and `WuGa7XK67g9raBqx9` for
     **$0.1004**; database run `29e42be8-eba3-4ea1-8a7a-99634b8dcb99` finished `done` with 10,244 products and no
     errors. The overall Actions job also runs unrelated stores and can still fail on Talabat's blocked web source.
-  - **The ~$11/month estimate above was wrong.** The ten scheduled deltas of 23–27 Dec 2026 cost $11.65; the last nine
-    averaged $0.94, about $56/month at twice daily. Each returned row costs $0.002, so the bill follows how many rows
-    changed. Since 28 Dec scheduled runs therefore read Carrefour once a day: `--min-hours 18` (`CARREFOUR_ARGS` in
-    scrape.yml) skips the crawl if the last good one is newer, so a failed morning crawl is retried in the evening.
-    Manual runs always crawl.
-  - **Open problem: nothing is ever delisted.** Eleven deltas (22–27 Dec) had 0 `EXPIRED` rows although `emitExpired` is
-    on, while listed products grew from 10,244 to 12,036 (836 new, the rest delisted ones that came back). Cause not yet
-    known. Each run now logs its rows by change type and the provider's own state summary; look there first.
+  - **The ~$11/month estimate above was wrong.** The ten scheduled deltas of 23–27 Dec 2026 really cost $14.05 (the
+    scraper's own "total spend" line reads low: Apify's usage figure lags a finished run). Each returned row costs
+    $0.002, expired rows included, and most changes are lasting ones, so frequency hardly matters: replaying those runs
+    gives about $66/month at twice daily, $54 daily, $49 every two days. Fewer categories is the only big lever.
+    Since 28 Dec scheduled runs read Carrefour once a day: `--min-hours 18` (`CARREFOUR_ARGS` in scrape.yml) skips the
+    crawl if the last good one is newer, so a failed morning crawl is retried in the evening. Manual runs always crawl.
+  - `EXPIRED` rows carry no `productId`, only `listingId` = sha256("carrefour-maf:" + productId). Until 28 Dec the
+    scraper dropped them, so nothing was delisted for five days. The three batches' products don't overlap.
+  - **Open problem: batch 1 (the first 40 categories) never gets `EXPIRED` rows.** Its remembered list only grows (4,729 →
+    5,558 while crawls collect ~4,950), so about 600 products there are probably gone but still listed. A guess: the
+    provider holds back expiries when it collects under ~95% of what its categories claim (batch 1: 94%, others 97%+).
+    New state keys would mean buying a new baseline (~$10 for batch 1).
   - After a successful full dry run and explicit cost approval, add the `APIFY_TOKEN` repo secret and set only the
     `CARREFOUR_SOURCE=apify-maf` repo variable. `TALABAT_SOURCE` and `APIFY_PROXY_COUNTRY` should remain unset until
     a Talabat source actually validates. Unset variables retain the existing `web` sources.

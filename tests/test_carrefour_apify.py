@@ -39,6 +39,11 @@ ROW = {
     "url": "https://www.carrefouregypt.com/mafegy/en/full-cream-milk/almarai-full-cream-milk-1l-pet/p/512348",
     "imageUrl": "https://cdn.mafrservices.com/512348_main.jpg",
 }
+# What the provider really sends for a product that left the store: no product ID.
+EXPIRED_ROW = {
+    "listingId": carrefour_apify.listing_id("512350"), "changeType": "EXPIRED",
+    "expiredAt": "2026-12-27T19:35:23.811Z", "stateKey": "angryshopper-carrefour-mafegy-v1-batch-3",
+}
 
 
 class ActorInputTests(unittest.TestCase):
@@ -212,7 +217,7 @@ class FetchTests(unittest.TestCase):
             if request.url.path == "/v2/datasets/dataset-delta/items":
                 return httpx.Response(200, json=[
                     {**ROW, "changeType": "UPDATED"},
-                    {"productId": "512350", "changeType": "EXPIRED"},
+                    EXPIRED_ROW,
                 ])
             if request.url.path == "/v2/actor-runs/delta-run/log":
                 return httpx.Response(200, text=(
@@ -330,7 +335,7 @@ class FetchTests(unittest.TestCase):
             if request.url.path == "/v2/datasets/dataset-1/items":
                 return httpx.Response(200, json=[
                     {**ROW, "changeType": "UPDATED"},
-                    {"productId": "512350", "changeType": "EXPIRED"},
+                    EXPIRED_ROW,
                 ])
             return httpx.Response(500)
 
@@ -548,6 +553,51 @@ class FetchTests(unittest.TestCase):
         self.assertIn("provider: Loaded prior state: 9 active products", output)
         self.assertNotIn("other line", output)
         self.assertIn("1 incremental rows have no changeType", output)
+
+
+class ExpiredTests(unittest.TestCase):
+    def test_listing_id_matches_the_provider(self):
+        # Product 616014, as returned by run hri1c5gEPJhKHRVDh.
+        self.assertEqual(carrefour_apify.listing_id("616014"),
+                         "39397ef77beba0a23712ba0b14bc3a9073b770bd75d8632f73d88179d52f6759")
+
+    def test_listed_row_beats_expired_within_a_crawl_but_not_across_replayed_ones(self):
+        live = {"productId": "512350", "changeType": "NEW"}
+        for order in ([live, EXPIRED_ROW], [EXPIRED_ROW, live]):
+            merged = {}
+            carrefour_apify.merge_rows(merged, order)
+            self.assertEqual(list(merged.values()), [live])
+        merged = {}
+        carrefour_apify.merge_rows(merged, [live, EXPIRED_ROW], chronological=True)
+        self.assertEqual(list(merged.values()), [EXPIRED_ROW])
+
+    def delta(self, known, rows):
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/log"):
+                return httpx.Response(200, text="Loaded prior state: 2 active products")
+            if request.url.path.endswith("/items"):
+                return httpx.Response(200, json=rows)
+            return httpx.Response(200, json={"data": {
+                "id": "delta", "defaultDatasetId": "d", "status": "SUCCEEDED"}})
+
+        with patch.dict(os.environ, {"APIFY_TOKEN": "t", "APIFY_RUN_ID": "delta"}):
+            items = asyncio.run(carrefour_apify.fetch_all(known, transport=httpx.MockTransport(handler)))
+        return {item["sku"]: item for item in items}
+
+    def test_expiry_of_a_replaced_storefront_id_keeps_the_product(self):
+        moved = {**OLD, "sku": "512350_1", "url": "https://www.carrefouregypt.com/mafegy/en/x/p/777"}
+        self.assertEqual(set(self.delta([OLD, moved], [EXPIRED_ROW])), {OLD["sku"], "512350_1"})
+        gone = {"listingId": carrefour_apify.listing_id("777"), "changeType": "EXPIRED"}
+        self.assertEqual(set(self.delta([OLD, moved], [gone])), {OLD["sku"]})
+
+    def test_title_match_needs_the_old_product_to_be_gone(self):
+        old = {**OLD, "title": ROW["name"]}
+        new = {**ROW, "productId": "777", "changeType": "NEW"}
+        both = self.delta([old], [new])
+        self.assertEqual({sku: item["price"] for sku, item in both.items()}, {old["sku"]: 49.99, "777_": 55.99})
+        expired = {"listingId": carrefour_apify.listing_id("512348"), "changeType": "EXPIRED"}
+        for renamed in (self.delta([old], [new, expired]), self.delta([{**old, "delisted_at": "2026-12-26"}], [new])):
+            self.assertEqual({sku: item["price"] for sku, item in renamed.items()}, {old["sku"]: 55.99})
 
 
 class OncePerDayTests(unittest.TestCase):

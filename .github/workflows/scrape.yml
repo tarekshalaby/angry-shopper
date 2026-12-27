@@ -21,6 +21,7 @@ jobs:
       # Optional source overrides. Empty/unset keeps the existing web scrapers.
       TALABAT_SOURCE: ${{ vars.TALABAT_SOURCE }}
       CARREFOUR_SOURCE: ${{ vars.CARREFOUR_SOURCE }}
+      CARREFOUR_ARGS: ${{ github.event_name == 'schedule' && '--min-hours 18' || '' }}
       APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
       APIFY_PROXY_COUNTRY: ${{ vars.APIFY_PROXY_COUNTRY }}
     steps:
@@ -38,7 +39,8 @@ jobs:
           python scraper/magento.py & magento=$!
           python scraper/metro.py & metro=$!
           # Both read talabat.com, so they run one after the other to keep to one request per 1.5 s.
-          (s=0; python scraper/talabat.py || s=1; python scraper/talabat.py --store carrefour || s=1; exit $s) & talabat=$!
+          # Carrefour's paid source is read once a day; manual runs always read it.
+          (s=0; python scraper/talabat.py || s=1; python scraper/talabat.py --store carrefour $CARREFOUR_ARGS || s=1; exit $s) & talabat=$!
           python scraper/breadfast.py & breadfast=$!
           python scraper/oscar.py & oscar=$!
           status=0

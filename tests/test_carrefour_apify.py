@@ -4,13 +4,14 @@ import os
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scraper"))
 
 import carrefour_apify
+import talabat
 
 
 OLD = {
@@ -524,6 +525,57 @@ class FetchTests(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError, "APIFY_TOKEN"):
             asyncio.run(run_test())
+
+
+    def test_logs_change_types_and_provider_summary(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/log"):
+                return httpx.Response(200, text='Loaded prior state: 9 active products\nother line')
+            return httpx.Response(200, json=[{"changeType": "UPDATED"}, {"changeType": "EXPIRED"}, {}])
+
+        async def run_test():
+            async with httpx.AsyncClient(
+                base_url=carrefour_apify.API_BASE, transport=httpx.MockTransport(handler),
+            ) as client:
+                await carrefour_apify.run_output(
+                    client, {"id": "r", "defaultDatasetId": "d", "status": "SUCCEEDED"}, [],
+                )
+
+        with self.assertLogs("carrefour.apify", "INFO") as logs:
+            asyncio.run(run_test())
+        output = "\n".join(logs.output)
+        self.assertIn("EXPIRED 1, NONE 1, UPDATED 1", output)
+        self.assertIn("provider: Loaded prior state: 9 active products", output)
+        self.assertNotIn("other line", output)
+        self.assertIn("1 incremental rows have no changeType", output)
+
+
+class OncePerDayTests(unittest.TestCase):
+    def run_main(self, hours, *extra):
+        db = MagicMock()
+        args = ["talabat.py", "--store", "carrefour", "--source", "apify-maf", *extra]
+        with (
+            patch.dict(os.environ, {"SUPABASE_URL": "x", "SUPABASE_KEY": "x"}),
+            patch.object(sys, "argv", args),
+            patch.object(talabat, "create_client", return_value=db),
+            patch.object(talabat, "hours_since_success", return_value=hours),
+            patch.object(talabat, "fetch_product_rows", return_value=[OLD]),
+            patch.object(talabat, "fetch_source", new=AsyncMock(return_value=[OLD])) as fetch,
+            patch.object(talabat, "validate_items"),
+            patch.object(talabat, "start_run", return_value="run"),
+            patch.object(talabat, "save_products", return_value=0),
+            patch.object(talabat, "finish_run"),
+        ):
+            self.assertEqual(talabat.main(), 0)
+        return fetch.await_count
+
+    def test_recent_success_skips_the_paid_crawl(self):
+        self.assertEqual(self.run_main(9.5, "--min-hours", "18"), 0)
+
+    def test_crawls_when_old_missing_or_not_limited(self):
+        self.assertEqual(self.run_main(23.4, "--min-hours", "18"), 1)
+        self.assertEqual(self.run_main(None, "--min-hours", "18"), 1)
+        self.assertEqual(self.run_main(1.0), 1)
 
 
 if __name__ == "__main__":

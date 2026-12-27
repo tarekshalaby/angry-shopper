@@ -167,8 +167,9 @@ async def fetch_all(
             summary = await get_json(client, f"/key-value-stores/{run['defaultKeyValueStoreId']}/records/SUMMARY")
             remembered, held = memory(await run_log(client, run))
             lookups = summary.get("lookups") or []
+            offered = sum(x.get("available") or 0 for x in lookups)
             log.info("[CARREFOUR] %d changed rows; %d products on offer in %d categories; memory %s -> %s",
-                     changed, sum(x.get("available") or 0 for x in lookups), len(lookups), remembered, held)
+                     changed, offered, len(lookups), remembered, held)
             missed = [str(x) for x in summary.get("failed") or []] + [str(x) for x in summary.get("notFound") or []]
             stopped = bool(summary.get("stoppedAtLimit"))
             if missed:
@@ -178,8 +179,10 @@ async def fetch_all(
             if len(missed) > len(ROOT_CATEGORY_IDS) // 4:
                 raise RuntimeError(f"{len(missed)} of {len(ROOT_CATEGORY_IDS)} Carrefour categories could not be read")
             # Holding a row for everything in the Actor's memory means we have the whole catalogue
-            # (its first reading), so whatever is missing has gone.
-            complete = not missed and not stopped and bool(held) and len(rows) >= held
+            # (its first reading), so whatever is missing has gone. A memory much smaller than the
+            # shelves is one still being set up. (Products on two shelves count twice in `offered`.)
+            complete = (not missed and not stopped and len(lookups) == len(ROOT_CATEGORY_IDS)
+                        and bool(held) and held >= 0.8 * offered and len(rows) >= held)
 
     return assemble(known_products, rows, complete)
 

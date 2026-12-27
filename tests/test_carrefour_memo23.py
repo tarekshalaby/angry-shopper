@@ -34,6 +34,10 @@ def row(number, price=12.0, **extra):
     }
 
 
+def shelves(offered, categories=len(carrefour_apify.ROOT_CATEGORY_IDS)):
+    return {"lookups": [{"available": offered}] + [{"available": 0}] * (categories - 1)}
+
+
 def log_text(before, after, watchlist=memo23.WATCHLIST):
     return (f"[WATCH] {before} EG products remembered (carrefour-price-watch-{watchlist})\n"
             f"[WATCH] EG memory now holds {after} products\n")
@@ -91,11 +95,13 @@ class ChangesTests(unittest.TestCase):
         self.assertEqual(len(body["startUrls"]), len(carrefour_apify.ROOT_CATEGORY_IDS))
 
     def test_first_reading_delists_what_is_missing(self):
-        items = fetch(FakeApify([row(1), row(2)], log_text(0, 2)), [known(1), known(2), known(3)])
+        api = FakeApify([row(1), row(2)], log_text(0, 2), summary=shelves(2))
+        items = fetch(api, [known(1), known(2), known(3)])
         self.assertEqual(set(items), {"1_6221", "2_6222"})
 
     def test_incomplete_first_reading_delists_nothing(self):
-        for summary in ({"failed": ["FEGY1"]}, {"stoppedAtLimit": True}):
+        for summary in ({**shelves(1), "failed": ["FEGY1"]}, {**shelves(1), "stoppedAtLimit": True},
+                        shelves(1, categories=3), shelves(295)):   # the last: memory still being set up
             items = fetch(FakeApify([row(1)], log_text(0, 1), summary=summary), [known(1), known(2)])
             self.assertEqual(set(items), {"1_6221", "2_6222"})
 

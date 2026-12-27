@@ -1,0 +1,53 @@
+name: Carrefour full read
+
+# The twice-daily scrape buys only Carrefour's changes, which never say that a product has gone.
+# Once a month, read the whole catalogue (about $6). Can also be started by hand, for either mode.
+on:
+  schedule:
+    - cron: "30 23 28 * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [full-read, changes]
+        default: full-read
+      dry_run:
+        type: boolean
+        default: true
+      max_cost:
+        description: USD cap (empty = the default for the mode)
+        required: false
+      max_products:
+        description: only for a small dry run
+        required: false
+
+concurrency:
+  group: scrape
+  cancel-in-progress: false
+
+jobs:
+  carrefour:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+      APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+      MODE: ${{ inputs.mode || 'full-read' }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      MAX_COST: ${{ inputs.max_cost }}
+      MAX_PRODUCTS: ${{ inputs.max_products }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: |
+          args=(--store carrefour --source memo23)
+          if [ "$MODE" = full-read ]; then args+=(--full-read); fi
+          if [ "$DRY_RUN" = true ]; then args+=(--dry-run); fi
+          if [ -n "$MAX_COST" ]; then args+=(--max-cost "$MAX_COST"); fi
+          if [ -n "$MAX_PRODUCTS" ]; then args+=(--max-products "$MAX_PRODUCTS"); fi
+          python scraper/talabat.py "${args[@]}"

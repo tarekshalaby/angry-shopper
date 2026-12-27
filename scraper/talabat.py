@@ -17,7 +17,9 @@ Sources (--source, or TALABAT_SOURCE / CARREFOUR_SOURCE):
                  22 Dec 2026 returned no products because Talabat still blocked the Actor
                  (including its Egypt residential proxy), so this is not a working replacement.
                  Requires APIFY_TOKEN and a hard per-run cost cap; empty/wrong-store results fail.
-  apify-maf      Carrefour only: blackfalcondata/carrefour-maf-scraper reads small Carrefour
+  memo23         Carrefour only: carrefour_memo23.py. Pays only for changed products, so it runs
+                 twice a day; --full-read (monthly) finds the products that have gone.
+  apify-maf      Carrefour only, the previous source: blackfalcondata/carrefour-maf-scraper reads small Carrefour
                  Egypt category URLs directly. It refreshes existing products by their shared
                  numeric product ID and preserves SKUs, barcodes and missing stable fields.
                  Large roots are split because the provider truncates them; direct subcategory
@@ -41,6 +43,7 @@ import math
 import os
 import re
 import sys
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -48,7 +51,7 @@ from dotenv import load_dotenv
 from supabase import create_client
 
 from store_db import fetch_all as fetch_product_rows
-from store_db import finish_run, hours_since_success, save_products, start_run
+from store_db import finish_run, last_success, save_products, start_run
 
 load_dotenv()
 
@@ -205,9 +208,19 @@ async def fetch_source(
     *,
     max_shelves: int | None = None,
     max_products: int | None = None,
-    max_cost: float = 30,
+    max_cost: float | None = None,
     known_products: list[dict[str, Any]] | None = None,
+    last_good: datetime | None = None,
+    full_read: bool = False,
 ) -> list[dict[str, Any]]:
+    if source == "memo23":
+        from carrefour_memo23 import fetch_all as fetch_carrefour
+
+        return await fetch_carrefour(
+            known_products or [], last_success=last_good, full=full_read,
+            max_products=max_products, max_cost=max_cost,
+        )
+    max_cost = 30 if max_cost is None else max_cost
     if source == "apify":
         from talabat_apify import fetch_all as fetch_apify
 
@@ -225,7 +238,7 @@ def validate_items(store: str, source: str, items: list[dict[str, Any]], max_pro
     if not items:
         raise RuntimeError("no products fetched")
     minimum = MIN_FULL_PRODUCTS[store]
-    if source in {"apify", "apify-maf"} and max_products is None and len(items) < minimum:
+    if source in {"apify", "apify-maf", "memo23"} and max_products is None and len(items) < minimum:
         raise RuntimeError(
             f"incomplete {store} catalogue: {len(items)} products, expected at least {minimum}; "
             "not recording this run as successful"
@@ -235,11 +248,14 @@ def validate_items(store: str, source: str, items: list[dict[str, Any]], max_pro
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--store", choices=sorted(STOREFRONTS), default="talabat")
-    parser.add_argument("--source", choices=("web", "apify", "apify-maf"), default=None)
+    parser.add_argument("--source", choices=("web", "apify", "apify-maf", "memo23"), default=None)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--max-shelves", type=int, help="web: only fetch the first N shelves (testing)")
     parser.add_argument("--max-products", type=int, help="Apify: cap products for a small validation run")
-    parser.add_argument("--max-cost", type=float, default=30, help="Apify: hard USD spend cap per store run")
+    parser.add_argument("--max-cost", type=float,
+                        help="Apify: hard USD spend cap per run (default 30; memo23: 4, or 10 for --full-read)")
+    parser.add_argument("--full-read", action="store_true",
+                        help="memo23: read the whole catalogue instead of the changes, to find products that have gone")
     parser.add_argument("--min-hours", type=float, default=0,
                         help="skip (successfully) if the last good scrape finished less than this many hours ago")
     args = parser.parse_args()
@@ -252,22 +268,25 @@ def main() -> int:
             or os.environ.get("TALABAT_SOURCE", "").strip()
             or "web"
         )
-    if args.source == "apify-maf" and args.store != "carrefour":
-        parser.error("--source apify-maf is only valid with --store carrefour")
+    if args.source in {"apify-maf", "memo23"} and args.store != "carrefour":
+        parser.error(f"--source {args.source} is only valid with --store carrefour")
+    if args.full_read and args.source != "memo23":
+        parser.error("--full-read needs --source memo23")
     global BRANCH
     BRANCH = STOREFRONTS[args.store]
 
     db = None
     vendor_id = None
     known_products = None
-    if args.source == "apify-maf":
+    last_good = None
+    if args.source in {"apify-maf", "memo23"}:
         db = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
         vendor_id = db.table("vendors").select("id").eq("slug", args.store).single().execute().data["id"]
-        # Every changed row is billed, so scheduled runs buy one delta a day. Going by the last
-        # success (not the clock) means a failed morning crawl is retried in the evening.
-        if args.min_hours > 0 and not args.dry_run:
-            hours = hours_since_success(db, vendor_id)
-            if hours is not None and hours < args.min_hours:
+        last_good = last_success(db, vendor_id)
+        # Going by the last success (not the clock) means a failed morning crawl is retried in the evening.
+        if args.min_hours > 0 and last_good and not args.dry_run:
+            hours = (datetime.now(timezone.utc) - last_good).total_seconds() / 3600
+            if hours < args.min_hours:
                 log.info("[%s] last good scrape was %.1f h ago (under %g h): not paying for another",
                          BRANCH["label"], hours, args.min_hours)
                 return 0
@@ -282,7 +301,7 @@ def main() -> int:
             items = asyncio.run(fetch_source(
                 args.source, max_shelves=args.max_shelves,
                 max_products=args.max_products, max_cost=args.max_cost,
-                known_products=known_products,
+                known_products=known_products, last_good=last_good, full_read=args.full_read,
             ))
             validate_items(args.store, args.source, items, args.max_products)
         except Exception as e:
@@ -299,6 +318,7 @@ def main() -> int:
     try:
         items = asyncio.run(fetch_source(
             args.source, max_cost=args.max_cost, known_products=known_products,
+            last_good=last_good, full_read=args.full_read,
         ))
         validate_items(args.store, args.source, items, None)
         changes = save_products(db, BRANCH["label"], vendor_id, items)

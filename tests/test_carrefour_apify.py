@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -608,7 +609,8 @@ class OncePerDayTests(unittest.TestCase):
             patch.dict(os.environ, {"SUPABASE_URL": "x", "SUPABASE_KEY": "x"}),
             patch.object(sys, "argv", args),
             patch.object(talabat, "create_client", return_value=db),
-            patch.object(talabat, "hours_since_success", return_value=hours),
+            patch.object(talabat, "last_success", return_value=(
+                hours and datetime.now(timezone.utc) - timedelta(hours=hours))),
             patch.object(talabat, "fetch_product_rows", return_value=[OLD]),
             patch.object(talabat, "fetch_source", new=AsyncMock(return_value=[OLD])) as fetch,
             patch.object(talabat, "validate_items"),

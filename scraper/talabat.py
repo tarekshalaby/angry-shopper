@@ -18,7 +18,7 @@ Sources (--source, or TALABAT_SOURCE / CARREFOUR_SOURCE):
                  (including its Egypt residential proxy), so this is not a working replacement.
                  Requires APIFY_TOKEN and a hard per-run cost cap; empty/wrong-store results fail.
   memo23         Carrefour only: carrefour_memo23.py. Pays only for changed products, so it runs
-                 twice a day; --full-read (monthly) finds the products that have gone.
+                 twice a day; what has gone comes from the Actor's memory, for free.
   apify-maf      Carrefour only, the previous source: blackfalcondata/carrefour-maf-scraper reads small Carrefour
                  Egypt category URLs directly. It refreshes existing products by their shared
                  numeric product ID and preserves SKUs, barcodes and missing stable fields.
@@ -256,7 +256,7 @@ def main() -> int:
     parser.add_argument("--max-cost", type=float,
                         help="Apify: hard USD spend cap per run (default 30; memo23: 4, or 10 for --full-read)")
     parser.add_argument("--paid-only", action="store_true",
-                        help="memo23: start nothing, use the rows of earlier runs that were never saved")
+                        help="memo23: start (and pay for) nothing; use earlier runs' unsaved rows and memo23's memory")
     parser.add_argument("--full-read", action="store_true",
                         help="memo23: read the whole catalogue instead of the changes, to find products that have gone")
     parser.add_argument("--min-hours", type=float, default=0,

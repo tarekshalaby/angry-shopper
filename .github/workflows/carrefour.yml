@@ -1,16 +1,17 @@
-name: Carrefour full read
+name: Carrefour by hand
 
-# The twice-daily scrape buys only Carrefour's changes, which never say that a product has gone.
-# Once a month, read the whole catalogue (about $6). Can also be started by hand, for either mode.
+# The scrape workflow reads Carrefour twice a day; this is for checks and repairs.
+#   paid-only  costs nothing: saves rows we paid for but never saved, and re-checks every product
+#              (price, stock, gone or back) against memo23's memory of its last reading
+#   changes    an extra reading; pays for what changed
+#   full-read  everything, from another provider (about $6): an independent check
 on:
-  schedule:
-    - cron: "30 23 14 * *"
   workflow_dispatch:
     inputs:
       mode:
         type: choice
-        options: [full-read, changes, paid-only]
-        default: full-read
+        options: [paid-only, changes, full-read]
+        default: paid-only
       dry_run:
         type: boolean
         default: true
@@ -27,14 +28,13 @@ concurrency:
 
 jobs:
   carrefour:
-    if: github.event_name != 'schedule' || vars.CARREFOUR_SOURCE == 'memo23'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
       APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
-      MODE: ${{ inputs.mode || 'full-read' }}
+      MODE: ${{ inputs.mode }}
       DRY_RUN: ${{ inputs.dry_run }}
       MAX_COST: ${{ inputs.max_cost }}
       MAX_PRODUCTS: ${{ inputs.max_products }}
@@ -48,7 +48,7 @@ jobs:
       - run: |
           args=(--store carrefour --source memo23)
           if [ "$MODE" = full-read ]; then args+=(--full-read); fi
-          if [ "$MODE" = paid-only ]; then args+=(--paid-only); fi   # save earlier runs' rows, buy nothing
+          if [ "$MODE" = paid-only ]; then args+=(--paid-only); fi
           if [ "$DRY_RUN" = true ]; then args+=(--dry-run); fi
           if [ -n "$MAX_COST" ]; then args+=(--max-cost "$MAX_COST"); fi
           if [ -n "$MAX_PRODUCTS" ]; then args+=(--max-products "$MAX_PRODUCTS"); fi

@@ -35,7 +35,16 @@ def row(number, price=12.0, **extra):
 
 
 def shelves(offered, categories=len(carrefour_apify.ROOT_CATEGORY_IDS)):
-    return {"lookups": [{"available": offered}] + [{"available": 0}] * (categories - 1)}
+    return {"watchlist": memo23.MEMORY, "lookups": [{"available": offered}] + [{"available": 0}] * (categories - 1)}
+
+
+def remembered(**readings):
+    """memo23's memory: p1=(price, last seen) for product 1, and so on."""
+    return {number[1:]: {"p": price, "s": 1, "t": seen} for number, (price, seen) in readings.items()}
+
+
+NOW, BEFORE, LONG_AGO = "2026-12-28T10:05:00.000Z", "2026-12-27T20:05:00.000Z", "2026-12-27T09:05:00.000Z"
+PREVIOUS = ("previous", "2026-12-27T20:00:00.000Z", [], "")   # the reading before this one
 
 
 def log_text(before, after, watchlist=memo23.WATCHLIST):
@@ -44,12 +53,13 @@ def log_text(before, after, watchlist=memo23.WATCHLIST):
 
 
 class FakeApify:
-    """`past` runs are newest first: (id, startedAt, rows, log)."""
+    """`past` runs are newest first: (id, startedAt, rows, log, summary)."""
 
-    def __init__(self, rows, log, *, summary=None, past=()):
+    def __init__(self, rows, log, *, summary=None, past=(), memory=None):
         self.data = {"now": (rows, log), **{p[0]: (p[2], p[3]) for p in past}}
         self.past = past
-        self.summary = {"lookups": [], "failed": [], "notFound": [], "stoppedAtLimit": False, **(summary or {})}
+        self.memory = memory
+        self.summaries = {"now": summary, **{p[0]: p[4] for p in past if len(p) > 4}}
         self.started = []
 
     def run(self, run_id, started="2026-12-28T10:00:00.000Z"):
@@ -68,7 +78,13 @@ class FakeApify:
         if path.endswith("/log"):
             return httpx.Response(200, text=self.data[path.split("/")[2]][1])
         if path.endswith("/records/SUMMARY"):
-            return httpx.Response(200, json=self.summary)
+            empty = {"lookups": [], "failed": [], "notFound": [], "stoppedAtLimit": False}
+            return httpx.Response(200, json={**empty, **(self.summaries.get(path.split("/")[2]) or {})})
+        if path == "/key-value-stores":
+            stores = [] if self.memory is None else [{"id": "m", "name": memo23.MEMORY, "modifiedAt": NOW}]
+            return httpx.Response(200, json={"data": {"items": [{"id": "x", "name": None}, *stores]}})
+        if path == "/key-value-stores/m/records/prices-EG":
+            return httpx.Response(200, json=self.memory)
         return httpx.Response(404)
 
 
@@ -94,16 +110,40 @@ class ChangesTests(unittest.TestCase):
         self.assertTrue(body["changesOnly"])
         self.assertEqual(len(body["startUrls"]), len(carrefour_apify.ROOT_CATEGORY_IDS))
 
-    def test_first_reading_delists_what_is_missing(self):
-        api = FakeApify([row(1), row(2)], log_text(0, 2), summary=shelves(2))
-        items = fetch(api, [known(1), known(2), known(3)])
-        self.assertEqual(set(items), {"1_6221", "2_6222"})
+    def test_delists_what_two_complete_readings_in_a_row_missed(self):
+        memory = remembered(p1=(12.0, NOW), p2=(10.0, BEFORE), p3=(10.0, LONG_AGO))
+        api = FakeApify([row(1)], log_text(3, 3), summary=shelves(3), past=[(*PREVIOUS, shelves(3))], memory=memory)
+        # 3 was missed twice; 4 was never seen by memo23 at all.
+        self.assertEqual(set(fetch(api, [known(n) for n in (1, 2, 3, 4)])), {"1_6221", "2_6222"})
 
-    def test_incomplete_first_reading_delists_nothing(self):
-        for summary in ({**shelves(1), "failed": ["FEGY1"]}, {**shelves(1), "stoppedAtLimit": True},
-                        shelves(1, categories=3), shelves(295)):   # the last: memory still being set up
-            items = fetch(FakeApify([row(1)], log_text(0, 1), summary=summary), [known(1), known(2)])
-            self.assertEqual(set(items), {"1_6221", "2_6222"})
+    def test_an_incomplete_reading_is_no_proof_that_products_have_gone(self):
+        memory = remembered(p1=(12.0, NOW), p2=(10.0, LONG_AGO))
+        for bad in ({**shelves(2), "failed": [{"input": "c", "error": "403"}]}, {**shelves(2), "stoppedAtLimit": True},
+                    shelves(2, categories=3), shelves(1), {**shelves(2), "watchlist": "another"}):
+            for now, before in ((bad, shelves(2)), (shelves(2), bad)):
+                api = FakeApify([row(1)], log_text(2, 2), summary=now, past=[(*PREVIOUS, before)], memory=memory)
+                self.assertEqual(set(fetch(api, [known(1), known(2)])), {"1_6221", "2_6222"})
+
+    def test_a_product_that_returns_at_its_old_price_is_listed_again(self):
+        memory = remembered(p1=(12.0, NOW), p2=(9.5, NOW), p3=(10.0, LONG_AGO))
+        api = FakeApify([row(1)], log_text(3, 3), summary=shelves(3), past=[(*PREVIOUS, shelves(3))], memory=memory)
+        gone = {"delisted_at": "2026-12-20", "in_stock": False}
+        items = fetch(api, [known(1), known(2, **gone), known(3, **gone)])
+        self.assertEqual(set(items), {"1_6221", "2_6222"})
+        self.assertEqual((items["2_6222"]["price"], items["2_6222"]["in_stock"], items["2_6222"]["barcode"]),
+                         (9.5, True, "6222"))
+
+    def test_the_memory_corrects_prices_we_missed(self):
+        memory = remembered(p1=(12.0, NOW), p2=(9.0, NOW), p3=(10.0, NOW))
+        api = FakeApify([], log_text(3, 3), summary=shelves(3), past=[(*PREVIOUS, shelves(3))], memory=memory)
+        items = fetch(api, [known(1), known(2, price=8.0, original_price=11.0), known(3)])
+        self.assertEqual({sku: (item["price"], item["original_price"]) for sku, item in items.items()},
+                         {"1_6221": (12.0, 12.0), "2_6222": (9.0, 11.0), "3_6223": (10.0, 10.0)})
+
+    def test_an_unexpected_memory_changes_nothing(self):
+        for memory in ([], {"1": 5}, {"1": {"price": 5}}, {"1": {"p": None, "s": 1, "t": NOW}}, None):
+            api = FakeApify([row(1)], log_text(1, 1), summary=shelves(1), past=[(*PREVIOUS, shelves(1))], memory=memory)
+            self.assertEqual(set(fetch(api, [known(1), known(2)])), {"1_6221", "2_6222"})
 
     def test_saves_rows_of_paid_runs_that_never_reached_the_database(self):
         past = [("lost", "2026-12-27T20:00:00.000Z", [row(1, 11.0), row(2, 11.0)], log_text(2, 2)),
@@ -113,13 +153,19 @@ class ChangesTests(unittest.TestCase):
                          {"1_6221": 11.0, "2_6222": 13.0, "3_6223": 10.0})
 
     def test_paid_only_saves_earlier_rows_without_buying(self):
-        past = [("delta", "2026-12-27T21:00:00.000Z", [row(1, 13.0)], log_text(2, 2)),
-                ("first", "2026-12-27T20:00:00.000Z", [row(1, 11.0), row(2, 11.0)], log_text(1, 2))]
-        api = FakeApify([], "", past=past, summary=shelves(2))
+        past = [("delta", "2026-12-27T21:00:00.000Z", [row(1, 13.0)], log_text(2, 2), shelves(2)),
+                ("first", "2026-12-27T20:00:00.000Z", [row(1, 11.0), row(2, 11.0)], log_text(1, 2), shelves(2))]
+        memory = remembered(p1=(13.0, "2026-12-27T21:01:00.000Z"), p2=(11.0, "2026-12-27T21:01:00.000Z"))
+        api = FakeApify([], "", past=past, memory=memory)
         items = fetch(api, [known(1), known(2), known(3)], paid_only=True)
         self.assertEqual({sku: item["price"] for sku, item in items.items()}, {"1_6221": 13.0, "2_6222": 11.0})
-        with self.assertRaisesRegex(RuntimeError, "no paid rows"):
-            fetch(api, [known(1)], paid_only=True, last_success=datetime(2026, 12, 28, tzinfo=timezone.utc))
+        # Everything saved already: the memory alone still delists, relists and corrects.
+        saved = datetime(2026, 12, 28, tzinfo=timezone.utc)
+        items = fetch(api, [known(1), known(2), known(3)], paid_only=True, last_success=saved)
+        self.assertEqual({sku: item["price"] for sku, item in items.items()}, {"1_6221": 13.0, "2_6222": 11.0})
+        api.memory = None
+        with self.assertRaisesRegex(RuntimeError, "no unsaved rows"):
+            fetch(api, [known(1)], paid_only=True, last_success=saved)
         self.assertEqual(api.started, [])
 
     def test_stops_paying_when_the_watchlist_is_forgotten(self):
@@ -138,11 +184,15 @@ class ChangesTests(unittest.TestCase):
                 ("seed", "2026-12-28T00:50:00.000Z", [], log_text(0, 1))]
         self.assertEqual(len(FakeApifyRun(past).started), 1)
 
-    def test_new_id_takes_over_only_a_delisted_namesake(self):
+    def test_new_id_takes_over_only_a_namesake_that_has_gone(self):
         moved = row(9, name="Product 1")
         self.assertEqual(set(fetch(FakeApify([moved], log_text(5, 5)), [known(1)])), {"1_6221", "9_"})
         gone = known(1, delisted_at="2026-12-01")
         self.assertEqual(set(fetch(FakeApify([moved], log_text(5, 5)), [gone, known(2)])), {"1_6221", "2_6222"})
+        memory = remembered(p1=(10.0, LONG_AGO), p2=(10.0, NOW), p9=(12.0, NOW))
+        api = FakeApify([moved], log_text(3, 3), summary=shelves(3), past=[(*PREVIOUS, shelves(3))], memory=memory)
+        items = fetch(api, [known(1), known(2)])
+        self.assertEqual((set(items), items["1_6221"]["price"]), ({"1_6221", "2_6222"}, 12.0))
 
 
 def FakeApifyRun(past):

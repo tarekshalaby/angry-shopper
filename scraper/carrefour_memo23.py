@@ -2,9 +2,11 @@
 
 changes    memo23/carrefour-uae-scraper reads every category and returns (and bills) only products
            that are new, repriced, or in/out of stock since its previous run. It remembers the
-           last reading itself, under WATCHLIST. It never says that a product has gone.
+           last reading itself, under WATCHLIST, in our own Apify storage: price, stock and when
+           it last saw each product, unchanged ones included. That tells us, for free, which
+           products have gone (it never reports those).
 full read  boring_internet_explorer/carrefour-scraper returns everything at a third of the price
-           per row. Monthly, to find the products that have gone.
+           per row. By hand only, as an independent check.
 
 Rows we paid for must reach the database: the next changes run won't repeat them. So every run
 first collects the rows of all runs since the last successful scrape, e.g. of one whose save failed.
@@ -14,7 +16,7 @@ import asyncio
 import logging
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -28,6 +30,8 @@ log = logging.getLogger("carrefour.memo23")
 CHANGES_ACTOR = "memo23~carrefour-uae-scraper"
 FULL_ACTOR = "boring_internet_explorer~carrefour-scraper"
 WATCHLIST = "angryshopper-carrefour"
+MEMORY = f"carrefour-price-watch-{WATCHLIST}"   # the key-value store the Actor keeps it in
+GONE_AFTER = 2   # a product missing from this many complete readings in a row has gone (one can miss ~20 by accident)
 CHANGES_MAX_COST = 4.0   # the busiest run seen (23 Dec 2026, ~1,900 changes) would cost $2.70
 FULL_MAX_COST = 10.0
 MAX_ITEMS = 50_000
@@ -98,11 +102,15 @@ def from_full(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def memory(log_text: str) -> tuple[int | None, int | None]:
+def memory_size(log_text: str) -> tuple[int | None, int | None]:
     """How many products a changes run remembered at its start, and held at its end."""
     before = re.search(r"\[WATCH\] (\d+) EG products remembered", log_text)
     after = re.search(r"\[WATCH\] EG memory now holds (\d+) products", log_text)
     return (int(before.group(1)) if before else None, int(after.group(1)) if after else None)
+
+
+def month_ago() -> str:
+    return (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%S")
 
 
 async def get_json(client: httpx.AsyncClient, path: str, **params: Any) -> Any:
@@ -132,8 +140,8 @@ async def check_memory(client: httpx.AsyncClient, runs: list[dict[str, Any]]) ->
     ours = []
     for run in runs:   # newest first
         text = await run_log(client, run)
-        if f"({'carrefour-price-watch-' + WATCHLIST})" in text:
-            ours.append(memory(text))
+        if f"({MEMORY})" in text:
+            ours.append(memory_size(text))
         if len(ours) == 2:
             break
     if len(ours) == 2 and ours[1][1] and (ours[0][0] or 0) < 0.5 * ours[1][1]:
@@ -141,6 +149,45 @@ async def check_memory(client: httpx.AsyncClient, runs: list[dict[str, Any]]) ->
             f"memo23 forgot its watchlist (held {ours[1][1]} products, then remembered {ours[0][0]}), so another run "
             "would bill the whole catalogue again. Check it, then run once with an explicit --max-cost"
         )
+
+
+def is_complete(summary: dict[str, Any], held: int) -> bool:
+    """Did a changes run read every category? Only then does a product's absence mean something."""
+    lookups = summary.get("lookups") or []
+    offered = sum(x.get("available") or 0 for x in lookups)   # products on two shelves count twice
+    return (
+        summary.get("watchlist") == MEMORY and len(lookups) == len(ROOT_CATEGORY_IDS) and offered >= 0.8 * held
+        and not summary.get("failed") and not summary.get("stoppedAtLimit") and len(summary.get("notFound") or []) <= 4
+    )
+
+
+async def still_listed(client: httpx.AsyncClient, runs: list[dict[str, Any]]) -> dict[str, dict[str, Any]] | None:
+    """The products Carrefour still lists, by ID, from the Actor's memory: `p` price, `s` in stock, `t` last seen.
+
+    That memory isn't documented, so if it doesn't look as expected this returns None: then nothing is judged gone.
+    """
+    try:
+        stores = (await get_json(client, "/key-value-stores", desc=1, limit=1000))["data"]["items"]
+        # "-own" is the Actor's fallback when it may not open the first store.
+        store = max((s for s in stores if s.get("name") in (MEMORY, f"{MEMORY}-own")), key=lambda s: s["modifiedAt"])
+        memory = await get_json(client, f"/key-value-stores/{store['id']}/records/prices-EG")
+        readings: list[str] = []
+        for run in runs:   # newest first
+            if run["status"] != "SUCCEEDED":
+                continue
+            response = await client.get(f"/key-value-stores/{run['defaultKeyValueStoreId']}/records/SUMMARY")
+            if response.status_code == 200 and is_complete(response.json(), len(memory)):
+                readings.append(run["startedAt"])
+            if len(readings) == GONE_AFTER:
+                listed = {product_id: x for product_id, x in memory.items() if x["t"] >= readings[-1] and x["p"] > 0}
+                log.info("[CARREFOUR] memory: %d of %d products seen since %s",
+                         len(listed), len(memory), readings[-1][:16])
+                return listed
+        log.warning("[CARREFOUR] only %d complete readings so far; not judging which products have gone", len(readings))
+    except (httpx.HTTPError, KeyError, TypeError, ValueError, AttributeError) as exc:
+        log.error("[CARREFOUR] can't use memo23's memory (%s: %s); not judging which products have gone",
+                  type(exc).__name__, str(exc)[:200])
+    return None
 
 
 async def fetch_all(
@@ -153,9 +200,10 @@ async def fetch_all(
     max_cost: float | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> list[dict[str, Any]]:
-    """Everything Carrefour lists now: fresh rows plus, after a changes run, the unchanged known ones.
+    """Everything Carrefour lists now: fresh rows plus, after a changes run, the known products it still lists.
 
-    `paid_only` starts nothing: it uses the rows of earlier runs that were never saved.
+    `paid_only` starts nothing and costs nothing: it uses the rows of earlier runs that were never saved, and
+    the Actor's memory.
     """
     token = os.environ.get("APIFY_TOKEN", "").strip()
     if not token:
@@ -165,6 +213,7 @@ async def fetch_all(
         "User-Agent": "AngryShopper/1.0 (+https://theangryshopper.com)",
     }
     rows: dict[str, dict[str, Any]] = {}
+    listed: dict[str, dict[str, Any]] | None = None
     async with httpx.AsyncClient(
         base_url=API_BASE, headers=headers, timeout=httpx.Timeout(120, connect=30),
         transport=RetryReads(transport or httpx.AsyncHTTPTransport()),
@@ -175,7 +224,7 @@ async def fetch_all(
             rows.update((row["productId"], row) for row in map(from_changes, items) if row["productId"])
             return len(items)
 
-        recent = (await get_json(client, f"/acts/{CHANGES_ACTOR}/runs", desc=1, limit=30))["data"]["items"]
+        recent = (await get_json(client, f"/acts/{CHANGES_ACTOR}/runs", desc=1, limit=100))["data"]["items"]
         for run in reversed(recent):
             if last_success and datetime.fromisoformat(run["startedAt"].replace("Z", "+00:00")) <= last_success:
                 continue
@@ -192,25 +241,23 @@ async def fetch_all(
                 raise RuntimeError(f"the full read missed pages ({failed[-1] if failed else 'no summary'}); not using it")
             items = await get_json(client, f"/datasets/{run['defaultDatasetId']}/items", format="json", clean="true")
             rows = {row["productId"]: row for row in map(from_full, items) if row["productId"]}
-            complete = True
             log.info("[CARREFOUR] full read: %d products in %d of %d categories", len(rows),
                      len({item.get("categoryId") for item in items}), len(ROOT_CATEGORY_IDS))
         else:
             if paid_only:
-                if not rows:
-                    raise RuntimeError("no paid rows are waiting to be saved")
+                if not recent:
+                    raise RuntimeError("there is no earlier run to use")
                 run = recent[0]
             else:
                 if max_cost is None:
                     await check_memory(client, recent)
                 run = await start(client, CHANGES_ACTOR, changes_input(max_products), max_cost or CHANGES_MAX_COST)
-            changed = await collect(run)
+            changed = 0 if paid_only else await collect(run)   # with paid_only, already collected if not saved yet
             summary = await get_json(client, f"/key-value-stores/{run['defaultKeyValueStoreId']}/records/SUMMARY")
-            remembered, held = memory(await run_log(client, run))
+            remembered, held = memory_size(await run_log(client, run))
             lookups = summary.get("lookups") or []
-            offered = sum(x.get("available") or 0 for x in lookups)
             log.info("[CARREFOUR] %d changed rows; %d products on offer in %d categories; memory %s -> %s",
-                     changed, offered, len(lookups), remembered, held)
+                     changed, sum(x.get("available") or 0 for x in lookups), len(lookups), remembered, held)
             missed = [str(x) for x in summary.get("failed") or []] + [str(x) for x in summary.get("notFound") or []]
             stopped = bool(summary.get("stoppedAtLimit"))
             if missed:
@@ -219,13 +266,13 @@ async def fetch_all(
                 log.error("[CARREFOUR] stopped at the cost cap; the rest follows in the next run")
             if len(missed) > len(ROOT_CATEGORY_IDS) // 4:
                 raise RuntimeError(f"{len(missed)} of {len(ROOT_CATEGORY_IDS)} Carrefour categories could not be read")
-            # Holding a row for everything in the Actor's memory means we have the whole catalogue
-            # (its first reading), so whatever is missing has gone. A memory much smaller than the
-            # shelves is one still being set up. (Products on two shelves count twice in `offered`.)
-            complete = (not missed and not stopped and len(lookups) == len(ROOT_CATEGORY_IDS)
-                        and bool(held) and held >= 0.8 * offered and len(rows) >= held)
+            month = [float(r.get("usageTotalUsd") or 0) for r in [run, *recent] if r["startedAt"] >= month_ago()]
+            log.info("[CARREFOUR] memo23 over the last 30 days: %d runs, $%.2f", len(month), sum(month))
+            listed = await still_listed(client, list({r["id"]: r for r in [run, *recent]}.values()))
+            if paid_only and not rows and listed is None:
+                raise RuntimeError("no unsaved rows, and the memory can't be used")
 
-    products = assemble(known_products, rows, complete)
+    products = assemble(known_products, rows, listed, whole=full)
     compare(known_products, products)
     return products
 
@@ -246,8 +293,16 @@ def compare(known_products: list[dict[str, Any]], products: list[dict[str, Any]]
 
 
 def assemble(
-    known_products: list[dict[str, Any]], rows: dict[str, dict[str, Any]], complete: bool,
+    known_products: list[dict[str, Any]],
+    rows: dict[str, dict[str, Any]],
+    listed: dict[str, dict[str, Any]] | None,
+    *,
+    whole: bool = False,
 ) -> list[dict[str, Any]]:
+    """Fresh rows plus the known products that are still `listed` (all of them if that's unknown).
+
+    `whole`: the rows are the entire catalogue, so nothing is added to them.
+    """
     by_id: dict[str, dict[str, Any]] = {}
     by_title: dict[str, list[dict[str, Any]]] = {}
     for old in known_products:
@@ -258,7 +313,12 @@ def assemble(
         if key := title_key(old.get("title")):
             by_title.setdefault(key, []).append(old)
 
+    seen = {by_id[product_id]["sku"]: reading for product_id, reading in (listed or {}).items() if product_id in by_id}
     taken = {by_id[product_id]["sku"] for product_id in rows if product_id in by_id}
+
+    def has_gone(old: dict[str, Any]) -> bool:
+        return whole or (bool(old.get("delisted_at")) if listed is None else old["sku"] not in seen)
+
     products: dict[str, dict[str, Any]] = {}
     new = renamed = 0
     for product_id, row in rows.items():
@@ -266,7 +326,7 @@ def assemble(
         if not old:
             # Carrefour sometimes gives a product a new ID: keep ours if its namesake has gone.
             same = [p for p in by_title.get(title_key(row["name"]), []) if p["sku"] not in taken]
-            if len(same) == 1 and (complete or same[0].get("delisted_at")):
+            if len(same) == 1 and has_gone(same[0]):
                 old = same[0]
                 taken.add(old["sku"])
                 renamed += 1
@@ -279,14 +339,28 @@ def assemble(
                 parsed["image_url"] = old["image_url"]   # the same photo, stored with a resize parameter
             products.setdefault(parsed["sku"], parsed)
 
-    carried = 0
-    if not complete:
+    read, back, corrected = len(products), 0, 0
+    if not whole:
         for old in known_products:
-            if not old.get("delisted_at") and old["sku"] not in products:
-                products[old["sku"]] = {key: old.get(key) for key in (
-                    "sku", "barcode", "title", "brand", "category", "subcategory", "url", "image_url",
-                    "price", "original_price", "in_stock")}
-                carried += 1
-    log.info("[CARREFOUR] %d products: %d read, %d unchanged, %d new, %d with a new ID; whole catalogue: %s",
-             len(products), len(products) - carried, carried, new, renamed, complete)
+            if old["sku"] in products or has_gone(old):
+                continue
+            product = {key: old.get(key) for key in (
+                "sku", "barcode", "title", "brand", "category", "subcategory", "url", "image_url",
+                "price", "original_price", "in_stock")}
+            if reading := seen.get(old["sku"]):
+                price = round(float(reading["p"]), 2)
+                if old.get("price") is None or abs(price - float(old["price"])) >= 0.01:
+                    on_promotion = float(old.get("original_price") or 0) > float(old.get("price") or 0)
+                    product["price"] = price
+                    product["original_price"] = max(price, float(old["original_price"])) if on_promotion else price
+                    corrected += 1
+                product["in_stock"] = bool(reading["s"])
+                back += bool(old.get("delisted_at"))
+            products[old["sku"]] = product
+    nameless = sum(product_id not in by_id and product_id not in rows for product_id in listed or {})
+    log.info("[CARREFOUR] %d products: %d read, %d unchanged, %d new, %d with a new ID, %d back at their old price",
+             len(products), read, len(products) - read, new, renamed, back)
+    if corrected or nameless:
+        log.warning("[CARREFOUR] memory check: %d prices corrected; %d listed products we have no details for",
+                    corrected, nameless)
     return list(products.values())

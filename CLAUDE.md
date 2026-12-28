@@ -1,6 +1,6 @@
 # AngryShopper — CLAUDE.md
 
-Grocery price comparison for Cairo, Egypt. Scrapes supermarket websites twice a day (Carrefour once), matches the
+Grocery price comparison for Cairo, Egypt. Scrapes supermarket websites twice a day, matches the
 same product across stores (by barcode), and shows where it's cheapest plus price history.
 
 ---
@@ -27,7 +27,7 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
 | Spinneys | Magento GraphQL `mcprod.spinneys-egypt.com/graphql` | `alternative_skus` attribute |
 | Metro | HTML pages on `metro-markets.com` | none — title matching |
 | Talabat Mart | Default: `talabat.com/_next/data/manifests/grocery-items.json`, one branch (Dokki El Galaa, 613174 / aid 8208), one request per shelf page. Experimental: Apify `scrapesage/talabat-scraper` (currently blocked) | Web JSON: GTIN in item `attributes`; Apify: normalized `barcode` |
-| Carrefour | Default: Talabat's Carrefour Obour Hypermarket storefront (743106 / aid 8035), currently blocked. Opt-in: `--source apify-maf` reads Carrefour Egypt category listings through Apify | Existing SKU/barcode retained by numeric product ID; compact listings omit barcodes |
+| Carrefour | In use since 28 Dec 2026 (repo variable `CARREFOUR_SOURCE=memo23`): `scraper/carrefour_memo23.py`, Carrefour Egypt's category listings through Apify, paying only for changes. Previous: `apify-maf`. Without the variable: Talabat's Carrefour Obour storefront (743106 / aid 8035), blocked | Existing SKU/barcode retained by numeric product ID; compact listings omit barcodes |
 | Breadfast | JSON the app reads: `breadfast.com/warehouses-service/warehouses/subcategories[/{shelf}]`, one dark store (`WAREHOUSE_ID`), no login | none — title matching |
 | Oscar | JSON its (Flutter) app reads over plain HTTP: `92.205.179.211:777/api/service/new/…` (`LoadConfig` → categories, `CatalogSubs`, `GetProductsPaginationNew`), app key in the URL, no login; prices are chain-wide | photo file name is the barcode |
 
@@ -111,19 +111,33 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
     scraper's own "total spend" line reads low: Apify's usage figure lags a finished run). Each returned row costs
     $0.002, expired rows included, and most changes are lasting ones, so frequency hardly matters: replaying those runs
     gives about $66/month at twice daily, $54 daily, $49 every two days. Fewer categories is the only big lever.
-    Since 28 Dec scheduled runs read Carrefour once a day: `--min-hours 18` (`CARREFOUR_ARGS` in scrape.yml) skips the
+    With this source scheduled runs read Carrefour once a day: `--min-hours 18` (`CARREFOUR_ARGS` in scrape.yml) skips the
     crawl if the last good one is newer, so a failed morning crawl is retried in the evening. Manual runs always crawl.
   - `EXPIRED` rows carry no `productId`, only `listingId` = sha256("carrefour-maf:" + productId). Until 28 Dec the
     scraper dropped them, so nothing was delisted for five days. The three batches' products don't overlap.
-  - **Open problem: batch 1 (the first 40 categories) never gets `EXPIRED` rows.** Its remembered list only grows (4,729 →
-    5,558 while crawls collect ~4,950), so about 600 products there are probably gone but still listed. A guess: the
-    provider holds back expiries when it collects under ~95% of what its categories claim (batch 1: 94%, others 97%+).
-    New state keys would mean buying a new baseline (~$10 for batch 1).
-  - After a successful full dry run and explicit cost approval, add the `APIFY_TOKEN` repo secret and set only the
-    `CARREFOUR_SOURCE=apify-maf` repo variable. `TALABAT_SOURCE` and `APIFY_PROXY_COUNTRY` should remain unset until
-    a Talabat source actually validates. Unset variables retain the existing `web` sources.
-- carrefouregypt.com drops this project's automated requests (Akamai) from home and from Actions, so Carrefour's
-  default source remains its Talabat storefront; the opt-in MAF Apify provider can currently read Carrefour directly.
+  - The first 40 categories (batch 1) never got `EXPIRED` rows, so ~600 products there were gone but still listed until
+    memo23's first full reading delisted them. If `apify-maf` is ever used again, it needs new state keys.
+- **Carrefour now: `scraper/carrefour_memo23.py` (since 28 Dec 2026), twice a day.**
+  - `memo23/carrefour-uae-scraper` reads all 91 categories (~27 min) and returns only products that are new, repriced or
+    restocked, at $0.0014 each + $0.005 per run. It keeps its own memory, named by `WATCHLIST`: **don't rename it**, a new
+    one buys the whole catalogue again (~$15). Its first two runs with a new name use different stores ("insufficient
+    permissions … using …-own"), so set one up with two one-product runs (`max_cost=0.05`, `max_products=1`) first.
+  - First full reading (`87PajnyYoAgQ2cLSY`): 10,930 products, $15.31; the next reading: 47 rows, $0.07. Against our data
+    99.3% of prices were identical. Expected from our price history: $27–33 a month, up to $46 (not yet measured).
+  - Paid rows are never bought twice, so every run first collects the rows of all runs since the last successful scrape.
+    `carrefour.yml` mode `paid-only` does just that (check with `dry_run`, then save), at no cost. **A run recorded as
+    successful without those rows loses them.** Routine runs are capped at $4, and a run is refused if the memory was
+    forgotten (an explicit `--max-cost` overrides that).
+  - Low stock counts as available: `apify-maf` and boring call it out of stock (memo23 gives the number left).
+  - No barcodes: Carrefour refuses the Actor's product-page requests (403). New products get an empty barcode suffix.
+  - **It never reports products that have gone**, and one that comes back at its old price is not reported either. On the
+    old scraper's data about 85 products a day (net) disappeared from half of the catalogue. `--full-read`
+    (`boring_internet_explorer/carrefour-scraper`, $0.0005 a row, ~$5.60; monthly on the 14th in `carrefour.yml`) reads
+    everything and delists what is missing. In a two-category test it matched our prices on 104 of 104 products.
+  - The free route is permission: Talabat's partner program first, then Carrefour (Majid Al Futtaim).
+  - `TALABAT_SOURCE` and `APIFY_PROXY_COUNTRY` should remain unset until a Talabat source actually validates.
+- carrefouregypt.com drops this project's automated requests (Akamai) from home and from Actions, so it is
+  read through Apify.
   Rabbit (app-only) is not covered. Breadfast's endpoints were found by
   capturing the app's traffic; don't call its origin `api.breadfast.com` directly.
 - oscarstores.com's certificate expired (Sep 2026); don't scrape it with certificate checks off. Oscar photos are
@@ -143,7 +157,7 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
 ```
 scraper/magento.py        → Gourmet, Hyper One, Seoudi, Spinneys (concurrently)
 scraper/metro.py          → Metro
-scraper/talabat.py        → Talabat Mart (one branch), then Carrefour (`--store carrefour`)
+scraper/talabat.py        → Talabat Mart (one branch), then Carrefour (`--store carrefour`, via carrefour_memo23.py)
 scraper/breadfast.py      → Breadfast (one dark store)
 scraper/oscar.py          → Oscar (chain-wide prices)
 scraper/branches.py       → (weekly) which branch serves each neighbourhood → `branches`, `coverage`

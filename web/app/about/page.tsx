@@ -17,7 +17,7 @@ export const metadata: Metadata = {
 const FAQ = [
   {
     q: 'Where do the prices come from?',
-    a: 'From each store’s own online shop or app. Every morning and evening we read the price of every product listed by Hyper One, Seoudi, Spinneys, Metro, Gourmet, Talabat Mart and Breadfast, plus Carrefour as listed on Talabat.',
+    a: 'From each store’s own online shop or app. Every morning and evening we read the price of every product they list there. A store we can’t read right now is marked in the list above.',
   },
   {
     q: 'How do you know it’s the same product at two stores?',

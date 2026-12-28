@@ -44,6 +44,7 @@ import httpx
 from dotenv import load_dotenv
 from supabase import create_client
 
+from bot import USER_AGENT
 from oscar import APP_KEY as OSCAR_APP_KEY, BASE as OSCAR_BASE
 
 load_dotenv()
@@ -53,7 +54,7 @@ log = logging.getLogger("branches")
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 NEIGHBOURHOODS = Path(__file__).parent / "data" / "neighbourhoods.json"
-HEADERS = {"User-Agent": "AngryShopper/1.0 (+https://theangryshopper.com)"}
+HEADERS = {"User-Agent": USER_AGENT}
 REQUEST_DELAY = 1.5
 MAX_BIT = 52            # masks travel through JSON to the site; keep them exact as JS numbers
 OFFSET_M = 700          # extra sample points this far N/S/E/W of a neighbourhood's centre

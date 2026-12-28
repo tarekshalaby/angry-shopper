@@ -32,6 +32,7 @@ import httpx
 from dotenv import load_dotenv
 from supabase import Client, create_client
 
+from bot import USER_AGENT
 from store_db import finish_run, save_products, start_run
 
 load_dotenv()
@@ -44,10 +45,6 @@ logging.basicConfig(
 log = logging.getLogger(__name__)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
-USER_AGENT = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/130.0 Safari/537.36"
-)
 REQUEST_DELAY = 1.5
 PAGE_SIZE = 500
 SEARCH_CAP = 10_000          # Magento/Elasticsearch result window

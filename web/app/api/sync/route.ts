@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server'
-import { db, env } from '@/lib/db'
+import { fromScraper } from '@/lib/auth'
+import { db } from '@/lib/db'
 
 export const dynamic = 'force-dynamic'
 
@@ -39,21 +40,12 @@ const TABLES: Record<string, Table> = {
 /** D1 runs at most 1,000 queries per invocation; the scraper sends smaller chunks. */
 const MAX_ROWS = 900
 
-function authorized(req: NextRequest): boolean {
-  const token = env().SYNC_TOKEN
-  const given = req.headers.get('authorization')?.replace(/^Bearer /, '') ?? ''
-  if (!token || given.length !== token.length) return false
-  let diff = 0
-  for (let i = 0; i < token.length; i++) diff |= token.charCodeAt(i) ^ given.charCodeAt(i)
-  return diff === 0
-}
-
 function table(name: string | null): Table | null {
   return name && Object.hasOwn(TABLES, name) ? TABLES[name] : null
 }
 
 export async function GET(req: NextRequest) {
-  if (!authorized(req)) return NextResponse.json({ error: 'unauthorized' }, { status: 401 })
+  if (!fromScraper(req)) return NextResponse.json({ error: 'unauthorized' }, { status: 401 })
   const name = req.nextUrl.searchParams.get('table')
   if (name === 'catalog') {
     const { results } = await db().prepare('select key, content_hash from catalog').all<{ key: string; content_hash: string }>()
@@ -73,7 +65,7 @@ export async function GET(req: NextRequest) {
 type Body = { table?: string; upsert?: Record<string, unknown>[]; delete?: unknown[]; replace?: boolean }
 
 export async function POST(req: NextRequest) {
-  if (!authorized(req)) return NextResponse.json({ error: 'unauthorized' }, { status: 401 })
+  if (!fromScraper(req)) return NextResponse.json({ error: 'unauthorized' }, { status: 401 })
   const body = (await req.json()) as Body
   const t = table(body.table ?? null)
   if (!t) return NextResponse.json({ error: 'unknown table' }, { status: 400 })

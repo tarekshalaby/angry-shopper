@@ -12,7 +12,7 @@ export function db(): D1Database {
   return getCloudflareContext().env.DB
 }
 
-export type Env = CloudflareEnv & { SYNC_TOKEN?: string }
+export type Env = CloudflareEnv & { SYNC_TOKEN?: string; BOT_KEY?: string }
 
 export function env(): Env {
   return getCloudflareContext().env as Env

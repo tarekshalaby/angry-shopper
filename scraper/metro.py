@@ -27,6 +27,7 @@ import httpx
 from dotenv import load_dotenv
 from supabase import create_client
 
+import robots
 from bot import USER_AGENT
 from store_db import fetch_all as fetch_rows, finish_run, save_products, start_run
 
@@ -191,6 +192,8 @@ async def fetch_all(branches: list[dict[str, Any]] | None = None,
     """
     products: dict[str, dict[str, Any]] = {}
     async with httpx.AsyncClient(headers=HEADERS, timeout=TIMEOUT, follow_redirects=True) as client:
+        await robots.check(client, f"{BASE_URL}/categoryl1/x/1?page=2", f"{BASE_URL}/select-my-branch",
+                           f"{BASE_URL}/choose-my-branch2", pace=REQUEST_DELAY)
         await crawl(client, products)
     log.info("[METRO] fetched %d products", len(products))
     if not branches:

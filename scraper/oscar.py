@@ -35,6 +35,7 @@ import httpx
 from dotenv import load_dotenv
 from supabase import create_client
 
+import robots
 from bot import USER_AGENT
 from store_db import finish_run, save_products, start_run
 
@@ -153,6 +154,7 @@ async def fetch_all(max_shelves: int | None = None) -> list[dict[str, Any]]:
     products: dict[str, dict[str, Any]] = {}
     session = f"APP-{uuid.uuid4()}"
     async with httpx.AsyncClient(headers=HEADERS, timeout=60, follow_redirects=False) as client:
+        await robots.check(client, f"{BASE}/LoadConfig", f"{BASE}/CatalogSubs", f"{BASE}/GetProductsPaginationNew", pace=REQUEST_DELAY)
         config = await post(client, f"LoadConfig/{APP_KEY}/{session}",
                             {"Email": "", "regionCode": "", "storeCode": ""})
         tops = sorted(config.get("EC_Menu") or [], key=lambda c: bool(PROMO_RE.search(c.get("EnglishName") or "")))

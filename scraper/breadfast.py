@@ -27,6 +27,7 @@ import httpx
 from dotenv import load_dotenv
 from supabase import create_client
 
+import robots
 from bot import USER_AGENT
 from store_db import finish_run, save_products, start_run
 
@@ -99,6 +100,7 @@ async def fetch_all(max_shelves: int | None = None) -> list[dict[str, Any]]:
     products: dict[str, dict[str, Any]] = {}
     base = {"serve": "now", "warehouseId": WAREHOUSE_ID}
     async with httpx.AsyncClient(headers=HEADERS, timeout=30, follow_redirects=False) as client:
+        await robots.check(client, f"{BASE}/subcategories?serve=now", f"{BASE}/subcategories/1?serve=now", pace=REQUEST_DELAY)
         tree = (await get_json(client, f"{BASE}/subcategories", {**base, "screen": "Supermarket"}))["data"]
         shelves = [(c, s) for c in tree.get("categories") or [] for s in c.get("subcategories") or []]
         log.info("[BREADFAST] %d categories, %d shelves", len(tree.get("categories") or []), len(shelves))

@@ -182,14 +182,17 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
   secret `BOT_KEY` (a JWK; it can't be read back, but a new one can simply replace it).
   `/.well-known/http-message-signatures-directory` publishes the public half; `POST /api/bot-signature { host }`
   (same bearer token as `/api/sync`) returns headers for one site (`SIGNED_SITES`), good for two minutes.
-- **Not approved yet, and not applied for as of 28 Dec 2026** (Cloudflare dashboard → BotBase → submission form, method
-  "Web Bot Auth", with the full directory URL). `talabat.py` asks Cloudflare's checker
+- **Applied to Cloudflare on 28 Dec 2026, waiting for review** (dashboard → BotBase → Submission history; operator "The
+  Angry Shopper", category Data Collection). If it says "Changes requested", edit that submission: a second one is
+  declined as a duplicate. `talabat.py` asks Cloudflare's checker
   (`crawltest.com/cdn-cgi/web-bot-auth`: 200 = approved, 401 = unknown key) at the start of every run and signs its
   requests from the first run after approval. Until then it doesn't: from Actions on 28 Dec an unsigned grocery request
   got the usual browser challenge, but one signed with our unregistered key got a hard "you have been blocked" page.
 - Akamai, which guards Carrefour, checks the same signatures for bots registered through its form
-  (`akamai.com/lp/bot-agent-registration`); each shop's own settings still decide whether a known bot gets in. Once
-  registered: add `www.carrefouregypt.com` to `SIGNED_SITES` and try a few signed requests before building a reader.
+  (`akamai.com/lp/bot-agent-registration`, sent on 28 Dec 2026); each shop's own settings still decide whether a known
+  bot gets in. That day Carrefour's server left our requests unanswered (time-outs), signed or not, from home and from
+  Actions. Once registered, try again with `signature(client, "www.carrefouregypt.com")`; if it answers, build our own
+  reader for the shelf pages and drop Apify.
 
 ---
 

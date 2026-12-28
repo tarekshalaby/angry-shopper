@@ -1,7 +1,8 @@
 // Worker entry (wrangler.jsonc "main"): the OpenNext app, behind one guard. While the site's
 // database has no prices (before the first sync) or can't be read, pages answer 503 with
 // Retry-After instead of an error page with status 200: search engines keep the pages indexed
-// and crawlers back off. /api/* (the sync endpoint, health) always reaches the app.
+// and crawlers back off. /api/* (the sync endpoint, health) and /.well-known/* (our bot's public key)
+// always reach the app.
 // Static files are served by Workers Assets before this runs.
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
@@ -46,7 +47,7 @@ const HOLDING_PAGE = `<!doctype html>
 export default {
   async fetch(request: Request, env: CloudflareEnv, ctx: ExecutionContext): Promise<Response> {
     const { pathname } = new URL(request.url)
-    if (!pathname.startsWith('/api/') && !(await ready(env))) {
+    if (!/^\/(api|\.well-known)\//.test(pathname) && !(await ready(env))) {
       return new Response(request.method === 'HEAD' ? null : HOLDING_PAGE, {
         status: 503,
         headers: {

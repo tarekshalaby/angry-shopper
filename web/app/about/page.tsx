@@ -85,6 +85,9 @@ export default async function AboutPage() {
       <p className="mt-3 text-sm text-muted">
         Rabbit isn&apos;t included yet: its prices aren&apos;t published in a way we can read reliably.
       </p>
+      <p className="mt-2 text-sm text-muted">
+        Do you run one of these shops? Here is <Link href="/bot" className="underline">what our bot does</Link>.
+      </p>
 
       <h2 className="mt-10 font-display text-2xl font-extrabold">Questions</h2>
       <div className="mt-3 divide-y divide-line rounded-card border border-line bg-card">

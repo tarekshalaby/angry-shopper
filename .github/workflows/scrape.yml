@@ -17,7 +17,7 @@ jobs:
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
-      TALABAT_ACCESS_KEY: ${{ secrets.TALABAT_ACCESS_KEY }}
+      SITE_SYNC_TOKEN: ${{ secrets.SITE_SYNC_TOKEN }}   # updates the website and gets our bot's signature from it
       # Optional source overrides. Empty/unset keeps the existing web scrapers.
       TALABAT_SOURCE: ${{ vars.TALABAT_SOURCE }}
       CARREFOUR_SOURCE: ${{ vars.CARREFOUR_SOURCE }}
@@ -53,6 +53,4 @@ jobs:
 
       - name: Build catalog and update the website (classify, link stores, deals, stats)
         if: always()
-        env:
-          SITE_SYNC_TOKEN: ${{ secrets.SITE_SYNC_TOKEN }}
         run: python scraper/build_catalog.py

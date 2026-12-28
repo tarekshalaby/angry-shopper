@@ -27,6 +27,7 @@ import httpx
 from dotenv import load_dotenv
 from supabase import create_client
 
+from bot import USER_AGENT
 from store_db import fetch_all as fetch_rows, finish_run, save_products, start_run
 
 load_dotenv()
@@ -44,8 +45,7 @@ REQUEST_DELAY = 1.5
 MAX_RETRIES = 5
 TIMEOUT = 60      # Metro sometimes takes over 30 s to answer
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-                  "(KHTML, like Gecko) Chrome/130.0 Safari/537.36",
+    "User-Agent": USER_AGENT,
     "Accept-Language": "en-US,en;q=0.9",
 }
 

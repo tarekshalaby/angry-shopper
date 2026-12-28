@@ -27,6 +27,7 @@ import httpx
 from dotenv import load_dotenv
 from supabase import create_client
 
+from bot import USER_AGENT
 from store_db import finish_run, save_products, start_run
 
 load_dotenv()
@@ -44,7 +45,7 @@ BASE = "https://www.breadfast.com/warehouses-service/warehouses"
 REQUEST_DELAY = 1.5
 MAX_RETRIES = 3
 HEADERS = {
-    "User-Agent": "AngryShopper/1.0 (+https://theangryshopper.com)",
+    "User-Agent": USER_AGENT,
     "Accept": "application/json",
     "Accept-Language": "en",
 }

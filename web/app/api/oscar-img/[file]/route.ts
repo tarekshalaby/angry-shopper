@@ -1,3 +1,5 @@
+import { BOT_USER_AGENT } from '@/lib/bot'
+
 /**
  * Oscar's product photos are only served over plain HTTP (from the server its app uses), which a
  * browser won't load on an HTTPS page. This relays one photo at a time from that folder only:
@@ -14,7 +16,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ file: s
   let upstream: Response
   try {
     upstream = await fetch(ORIGIN + file, {
-      headers: { 'User-Agent': 'AngryShopper/1.0 (+https://theangryshopper.com)' },
+      headers: { 'User-Agent': BOT_USER_AGENT },
       signal: AbortSignal.timeout(8000),
     })
   } catch {

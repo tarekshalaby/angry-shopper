@@ -12,7 +12,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     listItems({ compare: true, sort: 'recommended', limit: 1000 }),
   ])
   const urls = [
-    '/', '/deals', '/deals?type=sale', '/aisles', '/stores', '/about',
+    '/', '/deals', '/deals?type=sale', '/aisles', '/stores', '/about', '/bot',
     ...shown.map(s => `/stores/${s.slug}`),
     ...taxonomy.flatMap(a => [`/aisles/${a.slug}`, ...a.shelves.map(s => `/aisles/${a.slug}/${s.slug}`)]),
     ...items.map(itemPath),

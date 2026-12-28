@@ -35,7 +35,9 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
   results; above that (Seoudi) the scraper walks top-level categories instead.
 - talabat.com blocks scripts from the developer's home network. It answered honestly-identified requests from
   GitHub Actions until 14 Dec 2026; since then all its grocery pages and JSON return a Cloudflare browser
-  challenge (403) there too (the home page and sitemap don't). Talabat Mart therefore remains stale and hidden;
+  challenge (403) there too (the home page and sitemap don't). On 28 Dec only the grocery pages were blocked:
+  restaurant pages and their sitemaps answered our bot normally, but none of the pages listed there has Talabat
+  Mart's products. Talabat Mart therefore remains stale and hidden;
   Carrefour has been restored through its separate direct source below.
   `talabat.py` still sends the secret `TALABAT_ACCESS_KEY` as an `X-AngryShopper-Key` header in case Talabat adds
   an exception. Never disguise requests (browser headers, borrowed cookies, driving a real browser) to get past
@@ -131,6 +133,8 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
     permissions … using …-own"), so set one up with two one-product runs (`max_cost=0.05`, `max_products=1`) first.
   - First full reading (`87PajnyYoAgQ2cLSY`): 10,930 products, $15.31; the next reading: 47 rows, $0.07. Against our data
     99.3% of prices were identical. Expected from our price history: $27–33 a month, up to $46 (not yet measured).
+    Carrefour reprices around 3 am Cairo time: 47 changed rows at 00:33 UTC on 28 Dec, 562 at 01:07 ($0.79), every one a
+    price change. So `availableOnly` would save nothing.
   - Paid rows are never bought twice, so every run first collects the rows of all runs since the last successful scrape.
     Routine runs are capped at $4, and a run is refused if the memory was
     forgotten (an explicit `--max-cost` overrides that).

@@ -141,6 +141,36 @@ def FakeApifyRun(past):
     return api
 
 
+class RetryTests(unittest.TestCase):
+    def flaky(self, api, method, failures):
+        def handler(request):
+            if request.method == method and failures:
+                problem = failures.pop()
+                if isinstance(problem, Exception):
+                    raise problem
+                return httpx.Response(problem)
+            return api(request)
+        return handler
+
+    def test_brief_errors_do_not_lose_a_paid_run(self):
+        api = FakeApify([row(1)], log_text(5, 5))
+        failures = [502, httpx.ReadTimeout("slow"), 503]
+        with patch.object(memo23, "RETRY_WAITS", (0, 0, 0)):
+            items = fetch(self.flaky(api, "GET", failures), [known(1), known(2)])
+        self.assertEqual((items["1_6221"]["price"], len(items), len(api.started)), (12.0, 2, 1))
+
+    def test_lasting_errors_still_fail(self):
+        with patch.object(memo23, "RETRY_WAITS", (0, 0)), self.assertRaises(httpx.HTTPStatusError):
+            fetch(self.flaky(FakeApify([], ""), "GET", [502] * 9), [known(1)])
+
+    def test_starting_a_run_is_never_repeated(self):
+        for problem in (502, httpx.ReadTimeout("slow")):
+            failures = [problem, problem]
+            with patch.object(memo23, "RETRY_WAITS", (0, 0)), self.assertRaises(httpx.HTTPError):
+                fetch(self.flaky(FakeApify([], ""), "POST", failures), [known(1)])
+            self.assertEqual(len(failures), 1)
+
+
 class FullReadTests(unittest.TestCase):
     def item(self, number, **extra):
         return {"id": str(number), "name": f"Product {number}", "brand": "brand", "price": 12, "originalPrice": "15.00",

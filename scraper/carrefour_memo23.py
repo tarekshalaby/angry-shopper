@@ -31,7 +31,37 @@ WATCHLIST = "angryshopper-carrefour"
 CHANGES_MAX_COST = 4.0   # the busiest run seen (23 Dec 2026, ~1,900 changes) would cost $2.70
 FULL_MAX_COST = 10.0
 MAX_ITEMS = 50_000
+RETRY_WAITS = (5, 15, 30, 60, 120)
 FIELDS = "productId,name,brand,price,originalPrice,inStock,productUrl,imageUrl"
+
+
+class RetryReads(httpx.AsyncBaseTransport):
+    """Repeat GETs after a brief Apify hiccup: a 502 while waiting must not lose a paid run.
+
+    POSTs are never repeated: each one may start (and bill) another run.
+    """
+
+    def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
+        self.inner = inner
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        for wait in (*RETRY_WAITS, None):
+            try:
+                response = await self.inner.handle_async_request(request)
+                if request.method != "GET" or wait is None or response.status_code not in {429, 500, 502, 503, 504}:
+                    return response
+                await response.aclose()
+                problem = f"HTTP {response.status_code}"
+            except httpx.TransportError as exc:
+                if request.method != "GET" or wait is None:
+                    raise
+                problem = type(exc).__name__
+            log.warning("[CARREFOUR] Apify: %s, trying again in %d s", problem, wait)
+            await asyncio.sleep(wait)
+        raise AssertionError("unreachable")
+
+    async def aclose(self) -> None:
+        await self.inner.aclose()
 
 
 def category_urls() -> list[dict[str, str]]:
@@ -132,7 +162,8 @@ async def fetch_all(
     }
     rows: dict[str, dict[str, Any]] = {}
     async with httpx.AsyncClient(
-        base_url=API_BASE, headers=headers, timeout=httpx.Timeout(120, connect=30), transport=transport,
+        base_url=API_BASE, headers=headers, timeout=httpx.Timeout(120, connect=30),
+        transport=RetryReads(transport or httpx.AsyncHTTPTransport()),
     ) as client:
         async def collect(run: dict[str, Any]) -> int:
             items = await get_json(client, f"/datasets/{run['defaultDatasetId']}/items",
@@ -147,7 +178,8 @@ async def fetch_all(
             while run["status"] in {"READY", "RUNNING"}:   # left behind by a scrape that was cut off
                 await asyncio.sleep(15)
                 run = (await get_json(client, f"/actor-runs/{run['id']}"))["data"]
-            log.info("[CARREFOUR] %d rows from run %s, not saved yet", await collect(run), run["id"])
+            log.info("[CARREFOUR] %d rows from run %s (%s, $%.2f), not saved yet", await collect(run), run["id"],
+                     run["status"], float(run.get("usageTotalUsd") or 0))
 
         if full:
             run = await start(client, FULL_ACTOR, full_input(), max_cost or FULL_MAX_COST)

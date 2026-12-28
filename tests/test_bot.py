@@ -49,6 +49,9 @@ class Talabat(unittest.TestCase):
                 self.assertEqual(request.headers["Signature"], SIGNED["Signature"])
                 return httpx.Response(checker)
             self.assertEqual(request.url.host, "www.talabat.com")
+            if request.url.path == "/robots.txt":
+                self.assertEqual("Signature" in request.headers, checker == 200 and site is SIGNS)
+                return httpx.Response(404)
             talabats.append(request)
             return shelf
 

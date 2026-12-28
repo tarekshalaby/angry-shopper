@@ -32,6 +32,7 @@ import httpx
 from dotenv import load_dotenv
 from supabase import Client, create_client
 
+import robots
 from bot import USER_AGENT
 from store_db import finish_run, save_products, start_run
 
@@ -279,6 +280,7 @@ async def fetch_everything(client: httpx.AsyncClient, store: Store, label: str, 
 async def fetch_store(store: Store, branches: list[dict[str, Any]]) -> list[dict[str, Any]]:
     products: dict[str, dict[str, Any]] = {}
     async with httpx.AsyncClient(headers={"User-Agent": USER_AGENT}, timeout=120) as client:
+        await robots.check(client, store.graphql_url, pace=REQUEST_DELAY)
         await fetch_everything(client, store, "ALL", Listing(lambda items: collect(store, items, products)))
         if store.branch_stock and branches:
             await fetch_branch_stock(client, store, branches, products)

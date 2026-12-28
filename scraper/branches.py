@@ -28,6 +28,7 @@ Usage:
 """
 
 import argparse
+import asyncio
 import json
 import logging
 import math
@@ -44,6 +45,7 @@ import httpx
 from dotenv import load_dotenv
 from supabase import create_client
 
+import robots
 from bot import USER_AGENT
 from oscar import APP_KEY as OSCAR_APP_KEY, BASE as OSCAR_BASE
 
@@ -218,7 +220,19 @@ LOOKUPS: dict[str, Callable[[], Callable[[Client, Point], list[Branch]]]] = {
     "oscar": Oscar,
     "gourmet": Gourmet,
 }
+# What each lookup reads, for robots.check
+ADDRESSES: dict[str, list[str]] = {
+    **{store: [url] for store, (url, _) in MAGENTO.items()},
+    "metro": [f"{Metro.BASE}/select-my-branch", f"{Metro.BASE}/select-my-branch2"],
+    "oscar": [f"{OSCAR_BASE}/GetRegions"],
+    "gourmet": [f"{Gourmet.BASE}/boundarycollection/", f"{Gourmet.BASE}/switch/"],
+}
 CENTRE_ONLY = {"oscar"}   # local polygon test: the centre is exact enough and costs nothing extra
+
+
+async def check_rules(store: str) -> None:
+    async with httpx.AsyncClient(headers=HEADERS, timeout=60) as client:
+        await robots.check(client, *ADDRESSES[store], pace=REQUEST_DELAY)
 
 
 def resolve(stores: list[str], neighbourhoods: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -226,6 +240,11 @@ def resolve(stores: list[str], neighbourhoods: list[dict[str, Any]]) -> dict[str
     c = Client()
     out: dict[str, dict[str, Any]] = {}
     for store in stores:
+        try:
+            asyncio.run(check_rules(store))
+        except RuntimeError as e:
+            log.error("[%s] skipped, so its saved coverage stays: %s", store.upper(), e)
+            continue
         lookup = LOOKUPS[store]()
         names: dict[str, str] = {}
         cov: dict[str, set[str]] = defaultdict(set)
@@ -296,9 +315,9 @@ def main() -> int:
     resolved = resolve(stores, neighbourhoods)
     if args.dry_run:
         print(json.dumps(resolved, ensure_ascii=False, indent=1))
-        return 0
-    save(create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"]), neighbourhoods, resolved)
-    return 0
+    else:
+        save(create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"]), neighbourhoods, resolved)
+    return 0 if len(resolved) == len(stores) else 1
 
 
 if __name__ == "__main__":

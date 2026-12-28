@@ -50,6 +50,7 @@ import httpx
 from dotenv import load_dotenv
 from supabase import create_client
 
+import robots
 from bot import USER_AGENT, approved, signature
 from store_db import fetch_all as fetch_product_rows
 from store_db import finish_run, last_success, save_products, start_run
@@ -157,6 +158,8 @@ async def fetch_all(max_shelves: int | None = None) -> list[dict[str, Any]]:
         signed = await approved(client)
         log.info("[%s] %s", BRANCH["label"],
                  "signing requests" if signed else "not signing requests: Cloudflare hasn't approved our bot yet")
+        await robots.check(client, f"{FEED_URL}?page=2", pace=REQUEST_DELAY,
+                           proof=(lambda: signature(client, "www.talabat.com")) if signed else None)
         seed = await fetch_page(client, *BRANCH["seed"], 1, signed)
         tree = seed.get("categories") or []
         shelves = [(c, s) for c in tree for s in (c.get("subCategories") or []) if s.get("count")]

@@ -148,11 +148,15 @@ async def fetch_all(
     *,
     last_success: datetime | None,
     full: bool = False,
+    paid_only: bool = False,
     max_products: int | None = None,
     max_cost: float | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> list[dict[str, Any]]:
-    """Everything Carrefour lists now: fresh rows plus, after a changes run, the unchanged known ones."""
+    """Everything Carrefour lists now: fresh rows plus, after a changes run, the unchanged known ones.
+
+    `paid_only` starts nothing: it uses the rows of earlier runs that were never saved.
+    """
     token = os.environ.get("APIFY_TOKEN", "").strip()
     if not token:
         raise RuntimeError("APIFY_TOKEN is required to read Carrefour")
@@ -192,9 +196,14 @@ async def fetch_all(
             log.info("[CARREFOUR] full read: %d products in %d of %d categories", len(rows),
                      len({item.get("categoryId") for item in items}), len(ROOT_CATEGORY_IDS))
         else:
-            if max_cost is None:
-                await check_memory(client, recent)
-            run = await start(client, CHANGES_ACTOR, changes_input(max_products), max_cost or CHANGES_MAX_COST)
+            if paid_only:
+                if not rows:
+                    raise RuntimeError("no paid rows are waiting to be saved")
+                run = recent[0]
+            else:
+                if max_cost is None:
+                    await check_memory(client, recent)
+                run = await start(client, CHANGES_ACTOR, changes_input(max_products), max_cost or CHANGES_MAX_COST)
             changed = await collect(run)
             summary = await get_json(client, f"/key-value-stores/{run['defaultKeyValueStoreId']}/records/SUMMARY")
             remembered, held = memory(await run_log(client, run))
@@ -216,7 +225,24 @@ async def fetch_all(
             complete = (not missed and not stopped and len(lookups) == len(ROOT_CATEGORY_IDS)
                         and bool(held) and held >= 0.8 * offered and len(rows) >= held)
 
-    return assemble(known_products, rows, complete)
+    products = assemble(known_products, rows, complete)
+    compare(known_products, products)
+    return products
+
+
+def compare(known_products: list[dict[str, Any]], products: list[dict[str, Any]]) -> None:
+    """Log what saving these products would change."""
+    listed = {old["sku"]: old for old in known_products if not old.get("delisted_at")}
+    pairs = [(listed[p["sku"]], p) for p in products if p["sku"] in listed]
+    ratios = sorted(((float(p["price"]) / float(old["price"]), old, p) for old, p in pairs
+                     if old.get("price") and abs(float(p["price"]) - float(old["price"])) >= 0.01), key=lambda x: x[0])
+    log.info("[CARREFOUR] of %d listed products: %d still listed, %d gone; %d prices changed (%d by more than half); "
+             "stock: %d back, %d out", len(listed), len(pairs), len(listed) - len(pairs), len(ratios),
+             sum(not 0.5 <= ratio <= 1.5 for ratio, _, _ in ratios),
+             sum(bool(p["in_stock"]) and not old["in_stock"] for old, p in pairs),
+             sum(bool(old["in_stock"]) and not p["in_stock"] for old, p in pairs))
+    for _, old, p in ratios[:5] + ratios[5:][-5:]:
+        log.info("[CARREFOUR]   %s: %s -> %s", p["title"][:60], old["price"], p["price"])
 
 
 def assemble(

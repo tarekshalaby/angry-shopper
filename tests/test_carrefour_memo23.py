@@ -112,6 +112,16 @@ class ChangesTests(unittest.TestCase):
         self.assertEqual({sku: item["price"] for sku, item in items.items()},
                          {"1_6221": 11.0, "2_6222": 13.0, "3_6223": 10.0})
 
+    def test_paid_only_saves_earlier_rows_without_buying(self):
+        past = [("delta", "2026-12-27T21:00:00.000Z", [row(1, 13.0)], log_text(2, 2)),
+                ("first", "2026-12-27T20:00:00.000Z", [row(1, 11.0), row(2, 11.0)], log_text(1, 2))]
+        api = FakeApify([], "", past=past, summary=shelves(2))
+        items = fetch(api, [known(1), known(2), known(3)], paid_only=True)
+        self.assertEqual({sku: item["price"] for sku, item in items.items()}, {"1_6221": 13.0, "2_6222": 11.0})
+        with self.assertRaisesRegex(RuntimeError, "no paid rows"):
+            fetch(api, [known(1)], paid_only=True, last_success=datetime(2026, 12, 28, tzinfo=timezone.utc))
+        self.assertEqual(api.started, [])
+
     def test_stops_paying_when_the_watchlist_is_forgotten(self):
         past = [("b", "2026-12-27T20:00:00.000Z", [], log_text(0, 2800)),
                 ("other", "2026-12-27T15:00:00.000Z", [], log_text(1, 1, "angryshopper-test-1")),

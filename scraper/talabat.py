@@ -212,12 +212,13 @@ async def fetch_source(
     known_products: list[dict[str, Any]] | None = None,
     last_good: datetime | None = None,
     full_read: bool = False,
+    paid_only: bool = False,
 ) -> list[dict[str, Any]]:
     if source == "memo23":
         from carrefour_memo23 import fetch_all as fetch_carrefour
 
         return await fetch_carrefour(
-            known_products or [], last_success=last_good, full=full_read,
+            known_products or [], last_success=last_good, full=full_read, paid_only=paid_only,
             max_products=max_products, max_cost=max_cost,
         )
     max_cost = 30 if max_cost is None else max_cost
@@ -254,6 +255,8 @@ def main() -> int:
     parser.add_argument("--max-products", type=int, help="Apify: cap products for a small validation run")
     parser.add_argument("--max-cost", type=float,
                         help="Apify: hard USD spend cap per run (default 30; memo23: 4, or 10 for --full-read)")
+    parser.add_argument("--paid-only", action="store_true",
+                        help="memo23: start nothing, use the rows of earlier runs that were never saved")
     parser.add_argument("--full-read", action="store_true",
                         help="memo23: read the whole catalogue instead of the changes, to find products that have gone")
     parser.add_argument("--min-hours", type=float, default=0,
@@ -270,8 +273,8 @@ def main() -> int:
         )
     if args.source in {"apify-maf", "memo23"} and args.store != "carrefour":
         parser.error(f"--source {args.source} is only valid with --store carrefour")
-    if args.full_read and args.source != "memo23":
-        parser.error("--full-read needs --source memo23")
+    if (args.full_read or args.paid_only) and args.source != "memo23":
+        parser.error("--full-read and --paid-only need --source memo23")
     global BRANCH
     BRANCH = STOREFRONTS[args.store]
 
@@ -301,7 +304,7 @@ def main() -> int:
             items = asyncio.run(fetch_source(
                 args.source, max_shelves=args.max_shelves,
                 max_products=args.max_products, max_cost=args.max_cost,
-                known_products=known_products, last_good=last_good, full_read=args.full_read,
+                known_products=known_products, last_good=last_good, full_read=args.full_read, paid_only=args.paid_only,
             ))
             validate_items(args.store, args.source, items, args.max_products)
         except Exception as e:
@@ -318,7 +321,7 @@ def main() -> int:
     try:
         items = asyncio.run(fetch_source(
             args.source, max_cost=args.max_cost, known_products=known_products,
-            last_good=last_good, full_read=args.full_read,
+            last_good=last_good, full_read=args.full_read, paid_only=args.paid_only,
         ))
         validate_items(args.store, args.source, items, None)
         changes = save_products(db, BRANCH["label"], vendor_id, items)

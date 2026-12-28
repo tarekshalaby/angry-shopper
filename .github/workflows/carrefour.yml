@@ -4,12 +4,12 @@ name: Carrefour full read
 # Once a month, read the whole catalogue (about $6). Can also be started by hand, for either mode.
 on:
   schedule:
-    - cron: "30 23 28 * *"
+    - cron: "30 23 14 * *"
   workflow_dispatch:
     inputs:
       mode:
         type: choice
-        options: [full-read, changes]
+        options: [full-read, changes, paid-only]
         default: full-read
       dry_run:
         type: boolean
@@ -27,6 +27,7 @@ concurrency:
 
 jobs:
   carrefour:
+    if: github.event_name != 'schedule' || vars.CARREFOUR_SOURCE == 'memo23'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -47,6 +48,7 @@ jobs:
       - run: |
           args=(--store carrefour --source memo23)
           if [ "$MODE" = full-read ]; then args+=(--full-read); fi
+          if [ "$MODE" = paid-only ]; then args+=(--paid-only); fi   # save earlier runs' rows, buy nothing
           if [ "$DRY_RUN" = true ]; then args+=(--dry-run); fi
           if [ -n "$MAX_COST" ]; then args+=(--max-cost "$MAX_COST"); fi
           if [ -n "$MAX_PRODUCTS" ]; then args+=(--max-products "$MAX_PRODUCTS"); fi

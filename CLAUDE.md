@@ -152,7 +152,9 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
   - The free route is Carrefour's own permission or feed (Majid Al Futtaim).
   - `TALABAT_SOURCE` and `APIFY_PROXY_COUNTRY` should remain unset until a Talabat source actually validates.
 - carrefouregypt.com drops this project's automated requests (Akamai) from home and from Actions, so it is
-  read through Apify.
+  read through Apify. Its own server writes the products into its pages, and its robots.txt allows the shelf pages but
+  not `?currentPage=`, `search=` or `keyword=`. The outside search service its code mentions (Constructor,
+  `cnstrc.com`) only works for the UAE site. The honest way in is Akamai's own bot registration: see "Our bot" below.
   Rabbit (app-only) is not covered. Breadfast's endpoints were found by
   capturing the app's traffic; don't call its origin `api.breadfast.com` directly.
 - oscarstores.com's certificate expired (Sep 2026); don't scrape it with certificate checks off. Oscar photos are
@@ -172,6 +174,10 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
 - One name everywhere: `USER_AGENT` in `scraper/bot.py` (`BOT_USER_AGENT` in `web/lib/bot.ts`), linking to the public
   page `/bot`. **That page must stay true**: change it when a scraper's pace, schedule or list of stores changes.
   Every store it reads except Talabat answered this name normally from Actions on 28 Dec 2026.
+- `scraper/robots.py`: every scraper calls `robots.check()` before it reads a site, and stops if the site's robots.txt
+  keeps our bot out, asks for a slower pace than ours or can't be read (a 4xx answer means "no rules"). A new scraper
+  must call it too; `tests/test_robots.py` proves each one asks first. `OPEN_TO_US` lists sites where the general rules
+  don't concern us; rules naming AngryShopper always count. All stores passed from Actions on 28 Dec 2026.
 - Cloudflare can check who we are ("Web Bot Auth", Ed25519 signatures). The private key exists only as the Worker
   secret `BOT_KEY` (a JWK; it can't be read back, but a new one can simply replace it).
   `/.well-known/http-message-signatures-directory` publishes the public half; `POST /api/bot-signature { host }`
@@ -181,6 +187,9 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
   (`crawltest.com/cdn-cgi/web-bot-auth`: 200 = approved, 401 = unknown key) at the start of every run and signs its
   requests from the first run after approval. Until then it doesn't: from Actions on 28 Dec an unsigned grocery request
   got the usual browser challenge, but one signed with our unregistered key got a hard "you have been blocked" page.
+- Akamai, which guards Carrefour, checks the same signatures for bots registered through its form
+  (`akamai.com/lp/bot-agent-registration`); each shop's own settings still decide whether a known bot gets in. Once
+  registered: add `www.carrefouregypt.com` to `SIGNED_SITES` and try a few signed requests before building a reader.
 
 ---
 

@@ -125,15 +125,18 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
   - First full reading (`87PajnyYoAgQ2cLSY`): 10,930 products, $15.31; the next reading: 47 rows, $0.07. Against our data
     99.3% of prices were identical. Expected from our price history: $27–33 a month, up to $46 (not yet measured).
   - Paid rows are never bought twice, so every run first collects the rows of all runs since the last successful scrape.
-    `carrefour.yml` mode `paid-only` does just that (check with `dry_run`, then save), at no cost. **A run recorded as
-    successful without those rows loses them.** Routine runs are capped at $4, and a run is refused if the memory was
+    Routine runs are capped at $4, and a run is refused if the memory was
     forgotten (an explicit `--max-cost` overrides that).
   - Low stock counts as available: `apify-maf` and boring call it out of stock (memo23 gives the number left).
   - No barcodes: Carrefour refuses the Actor's product-page requests (403). New products get an empty barcode suffix.
-  - **It never reports products that have gone**, and one that comes back at its old price is not reported either. On the
-    old scraper's data about 85 products a day (net) disappeared from half of the catalogue. `--full-read`
-    (`boring_internet_explorer/carrefour-scraper`, $0.0005 a row, ~$5.60; monthly on the 14th in `carrefour.yml`) reads
-    everything and delists what is missing. In a two-category test it matched our prices on 104 of 104 products.
+  - **It never reports products that have gone**, but its memory shows them for free. That is the key-value store
+    `carrefour-price-watch-<WATCHLIST>` in our own Apify account (record `prices-EG`: `p` price, `s` in stock, `t` last
+    seen), updated for every product it sees, changed or not. A product missing from two complete readings in a row is
+    delisted (one reading misses ~20 by accident); one that comes back at its old price is listed again; prices and stock
+    that differ from ours are corrected. The format isn't documented: if it changes, the log says "can't use memo23's
+    memory" and nothing is delisted. First check: all 10,859 remembered prices equalled ours.
+  - `carrefour.yml` (by hand): `paid-only` repairs from the memory at no cost, `changes` is an extra reading, `full-read`
+    an independent check through `boring_internet_explorer/carrefour-scraper` ($0.0005 a row, ~$5.60).
   - The free route is permission: Talabat's partner program first, then Carrefour (Majid Al Futtaim).
   - `TALABAT_SOURCE` and `APIFY_PROXY_COUNTRY` should remain unset until a Talabat source actually validates.
 - carrefouregypt.com drops this project's automated requests (Akamai) from home and from Actions, so it is

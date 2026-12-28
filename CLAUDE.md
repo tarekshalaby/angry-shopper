@@ -52,11 +52,18 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
     and `0txPuupxW4pTArafl`, the latter with Egypt residential proxy) both returned `status: blocked` with zero
     categories/products for Dokki, so that full-catalogue option is also unusable. **This route is not fixed and must
     not be enabled as though it were.** `APIFY_PROXY_COUNTRY=EG` selects the residential proxy and adds cost. Do not
-    enable `monitorMode`: the database needs the whole catalogue. The remaining candidate is Cairo-based ComCrush:
-    its public site offers current Talabat Mart coverage, raw CSV exports and early API/data-feed access, but only
-    after a demo/access request to `hello@comcrush.com`. No contact has been made and no Dokki sample has been
-    validated. Any future feed must prove branch `613174`, area `8208`, existing SKUs/barcodes and roughly 8,000
-    genuine products before it can replace the web source.
+    enable `monitorMode`: the database needs the whole catalogue.
+  - **No Actor in Apify's store reads Talabat Mart in Egypt** (all 28 Talabat ones checked on 28 Dec 2026). Three more
+    were tried on Dokki that day and refused with 403, for $0.008 in all: `redomic/talabat-scraper` (would charge $0.001
+    for a whole branch), `memo23/talabat-scraper` and `lentic_clockss/talabat-scraper`. `autofacts/talabat-mart-grocery-scraper`
+    works, with barcodes, but only for Dubai and only as full readings. If one ever adds Egypt it must bill for changes
+    only: Talabat Mart had about 530 price changes per reading in December, so ~$43 a month at autofacts' $0.00135 a
+    product, against ~$650 for full readings twice a day.
+  - The remaining candidate is Cairo-based ComCrush (`hello@comcrush.com`). Its site lists Talabat Mart, Rabbit,
+    Breadfast, Noon Minutes, Amazon Now, VOO, Seoudi, Gourmet and Carrefour, with CSV exports today and an API in early
+    access, but no prices and no refresh rate beyond "daily". It doesn't list Hyper One, Spinneys, Metro or Oscar. Any
+    feed must prove branch `613174`, area `8208`, existing SKUs/barcodes and roughly 8,000 genuine products before it can
+    replace the web source.
   - `scraper/carrefour_apify.py` uses `blackfalcondata/carrefour-maf-scraper` (`market=mafegy`) with small
     `categoryUrls` covering groceries, baby/pet products, beauty/personal care and household goods. Large categories
     must be split because the provider silently truncates them at roughly 500 rows. Direct category URLs also work
@@ -137,7 +144,7 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
     memory" and nothing is delisted. First check: all 10,859 remembered prices equalled ours.
   - `carrefour.yml` (by hand): `paid-only` repairs from the memory at no cost, `changes` is an extra reading, `full-read`
     an independent check through `boring_internet_explorer/carrefour-scraper` ($0.0005 a row, ~$5.60).
-  - The free route is permission: Talabat's partner program first, then Carrefour (Majid Al Futtaim).
+  - The free route is Carrefour's own permission or feed (Majid Al Futtaim).
   - `TALABAT_SOURCE` and `APIFY_PROXY_COUNTRY` should remain unset until a Talabat source actually validates.
 - carrefouregypt.com drops this project's automated requests (Akamai) from home and from Actions, so it is
   read through Apify.

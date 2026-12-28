@@ -12,8 +12,8 @@ import { SITE_URL } from '@/lib/site'
 export const BOT_USER_AGENT = 'AngryShopper/1.0 (+https://theangryshopper.com/bot)'
 export const KEY_DIRECTORY = '/.well-known/http-message-signatures-directory'
 
-/** The sites we sign requests to. crawltest.com is Cloudflare's own signature checker. */
-const SIGNED_SITES = ['www.talabat.com', 'crawltest.com']
+/** The sites we sign requests to: Talabat (Cloudflare), Carrefour (Akamai) and Cloudflare's own signature checker. */
+const SIGNED_SITES = ['www.talabat.com', 'www.carrefouregypt.com', 'crawltest.com']
 const VALID_FOR_S = 120
 
 type Signer = { publicKey: { crv: string; kty: string; x: string }; keyId: string; key: CryptoKey }

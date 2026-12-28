@@ -131,9 +131,11 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
     one buys the whole catalogue again (~$15). Its first two runs with a new name use different stores ("insufficient
     permissions … using …-own"), so set one up with two one-product runs (`max_cost=0.05`, `max_products=1`) first.
   - First full reading (`87PajnyYoAgQ2cLSY`): 10,930 products, $15.31; the next reading: 47 rows, $0.07. Against our data
-    99.3% of prices were identical. Expected from our price history: $27–33 a month, up to $46 (not yet measured).
-    Carrefour reprices around 3 am Cairo time: 47 changed rows at 00:33 UTC on 28 Dec, 562 at 01:07 ($0.79), every one a
-    price change. So `availableOnly` would save nothing.
+    99.3% of prices were identical. Expected from our price history: $27–33 a month, up to $46. The first two regular
+    readings (28 Dec) cost $1.08 together, about $32 a month at that pace: 562 rows at 01:07 UTC ($0.79), all price
+    changes (Carrefour reprices around 3 am Cairo time; there were 47 at 00:33), and 202 rows at 11:06 ($0.29).
+    Of those 202, 195 were products its memory had never seen: 33 new to us too, 162 that we had as gone. Each is
+    bought once, so that part should shrink. No row was out of stock, so `availableOnly` would save nothing.
   - Paid rows are never bought twice, so every run first collects the rows of all runs since the last successful scrape.
     Routine runs are capped at $4, and a run is refused if the memory was
     forgotten (an explicit `--max-cost` overrides that).
@@ -169,6 +171,7 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
 
 - One name everywhere: `USER_AGENT` in `scraper/bot.py` (`BOT_USER_AGENT` in `web/lib/bot.ts`), linking to the public
   page `/bot`. **That page must stay true**: change it when a scraper's pace, schedule or list of stores changes.
+  Every store it reads except Talabat answered this name normally from Actions on 28 Dec 2026.
 - Cloudflare can check who we are ("Web Bot Auth", Ed25519 signatures). The private key exists only as the Worker
   secret `BOT_KEY` (a JWK; it can't be read back, but a new one can simply replace it).
   `/.well-known/http-message-signatures-directory` publishes the public half; `POST /api/bot-signature { host }`

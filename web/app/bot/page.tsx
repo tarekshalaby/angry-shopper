@@ -37,8 +37,8 @@ export default function BotPage() {
       <p className="mt-2 text-ink-2">Every request carries this user agent:</p>
       <pre className="mt-2 overflow-x-auto rounded-2xl bg-card p-4 text-sm ring-1 ring-line"><code>{BOT_USER_AGENT}</code></pre>
       <p className="mt-3 text-ink-2">
-        Anyone can copy a name, so requests to talabat.com are also signed (Web Bot Auth). Check them against{' '}
-        <a href={KEY_DIRECTORY} className="underline">our public key</a>.
+        Anyone can copy a name, so the bot can also sign its requests (Web Bot Auth). It will do that on talabat.com once
+        Cloudflare has registered <a href={KEY_DIRECTORY} className="underline">our public key</a>.
       </p>
     </Container>
   )

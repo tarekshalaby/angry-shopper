@@ -10,8 +10,9 @@ Used for two stores (--store):
 
 Sources (--source, or TALABAT_SOURCE / CARREFOUR_SOURCE):
   web (default)  talabat.com's grocery JSON, one request per shelf page. Its first response
-                 carries the full category tree. Requests carry our name and a signature that
-                 proves it (bot.py). Cloudflare has blocked this route since 15 Dec 2026.
+                 carries the full category tree. Requests carry our name and, once Cloudflare
+                 has approved our bot, a signature that proves it (bot.py). Cloudflare has blocked
+                 this route since 15 Dec 2026.
   apify          Experimental scrapesage/talabat-scraper transport. Four live probes on
                  22 Dec 2026 returned no products because Talabat still blocked the Actor
                  (including its Egypt residential proxy), so this is not a working replacement.
@@ -49,7 +50,7 @@ import httpx
 from dotenv import load_dotenv
 from supabase import create_client
 
-from bot import USER_AGENT, signature
+from bot import USER_AGENT, approved, signature
 from store_db import fetch_all as fetch_product_rows
 from store_db import finish_run, last_success, save_products, start_run
 
@@ -122,7 +123,7 @@ def parse_item(item: dict[str, Any], category: str, subcategory: str, shelf_url:
     }
 
 
-async def fetch_page(client: httpx.AsyncClient, cat: str, sub: str, page: int) -> dict[str, Any]:
+async def fetch_page(client: httpx.AsyncClient, cat: str, sub: str, page: int, signed: bool) -> dict[str, Any]:
     params = {
         "aid": BRANCH["area_id"], "countrySlug": "egypt", "vertical": "grocery",
         "branchId": BRANCH["id"], "branchSlug": BRANCH["slug"],
@@ -133,7 +134,8 @@ async def fetch_page(client: httpx.AsyncClient, cat: str, sub: str, page: int) -
     for attempt in range(1, MAX_RETRIES + 1):
         await asyncio.sleep(REQUEST_DELAY)
         try:
-            r = await client.get(FEED_URL, params=params, headers=await signature(client, "www.talabat.com"))
+            proof = await signature(client, "www.talabat.com") if signed else None
+            r = await client.get(FEED_URL, params=params, headers=proof)
             r.raise_for_status()
             if "json" not in r.headers.get("content-type", ""):
                 raise RuntimeError(f"not JSON ({r.headers.get('content-type')})")
@@ -152,7 +154,10 @@ async def fetch_page(client: httpx.AsyncClient, cat: str, sub: str, page: int) -
 async def fetch_all(max_shelves: int | None = None) -> list[dict[str, Any]]:
     products: dict[str, dict[str, Any]] = {}
     async with httpx.AsyncClient(headers=HEADERS, timeout=30, follow_redirects=False) as client:
-        seed = await fetch_page(client, *BRANCH["seed"], 1)
+        signed = await approved(client)
+        log.info("[%s] %s", BRANCH["label"],
+                 "signing requests" if signed else "not signing requests: Cloudflare hasn't approved our bot yet")
+        seed = await fetch_page(client, *BRANCH["seed"], 1, signed)
         tree = seed.get("categories") or []
         shelves = [(c, s) for c in tree for s in (c.get("subCategories") or []) if s.get("count")]
         log.info("[%s] %d categories, %d shelves, %d products listed", BRANCH["label"],
@@ -169,7 +174,7 @@ async def fetch_all(max_shelves: int | None = None) -> list[dict[str, Any]]:
             page = 1
             while page <= pages:
                 try:
-                    state = await fetch_page(client, cat["slug"], sub["slug"], page)
+                    state = await fetch_page(client, cat["slug"], sub["slug"], page, signed)
                 except RuntimeError as e:
                     if "403" in str(e):
                         raise

@@ -39,9 +39,8 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
   restaurant pages and their sitemaps answered our bot normally, but none of the pages listed there has Talabat
   Mart's products. Talabat Mart therefore remains stale and hidden;
   Carrefour has been restored through its separate direct source below.
-  `talabat.py` still sends the secret `TALABAT_ACCESS_KEY` as an `X-AngryShopper-Key` header in case Talabat adds
-  an exception. Never disguise requests (browser headers, borrowed cookies, driving a real browser) to get past
-  a block. The Android app's `api.talabat.com/grocery/` routes also returned 403 in Dec 2026, and the existing
+  The way back in is Cloudflare's verified-bot programme: see "Our bot" below. Never disguise requests (browser
+  headers, borrowed cookies, driving a real browser) to get past a block. The Android app's `api.talabat.com/grocery/` routes also returned 403 in Dec 2026, and the existing
   Webshare datacenter proxies did not make either the web or app source usable.
 - **Apify integrations are opt-in and do not change the default web source.** Both send `APIFY_TOKEN` as a Bearer
   header, cap each run with `--max-cost` (default $30), reject empty/wrong-store results, and reject full results
@@ -166,6 +165,22 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
 
 ---
 
+## Our bot
+
+- One name everywhere: `USER_AGENT` in `scraper/bot.py` (`BOT_USER_AGENT` in `web/lib/bot.ts`), linking to the public
+  page `/bot`. **That page must stay true**: change it when a scraper's pace, schedule or list of stores changes.
+- Cloudflare can check who we are ("Web Bot Auth", Ed25519 signatures). The private key exists only as the Worker
+  secret `BOT_KEY` (a JWK; it can't be read back, but a new one can simply replace it).
+  `/.well-known/http-message-signatures-directory` publishes the public half; `POST /api/bot-signature { host }`
+  (same bearer token as `/api/sync`) returns headers for one site (`SIGNED_SITES`), good for two minutes.
+- **Not approved yet, and not applied for as of 28 Dec 2026** (Cloudflare dashboard → BotBase → submission form, method
+  "Web Bot Auth", with the full directory URL). `talabat.py` asks Cloudflare's checker
+  (`crawltest.com/cdn-cgi/web-bot-auth`: 200 = approved, 401 = unknown key) at the start of every run and signs its
+  requests from the first run after approval. Until then it doesn't: from Actions on 28 Dec an unsigned grocery request
+  got the usual browser challenge, but one signed with our unregistered key got a hard "you have been blocked" page.
+
+---
+
 ## Pipeline
 
 ```
@@ -269,13 +284,13 @@ secret = `SITE_SYNC_TOKEN` repo secret). Why: in Dec 2026 crawlers walking ~35k 
 
 Mobile-first, bottom tab bar on phones. Pages: `/` (deals-led home), `/deals?type=gap|sale|drop`,
 `/aisles`, `/aisles/[aisle]`, `/aisles/[aisle]/[shelf]`, `/p/[num]/[slug]`, `/stores`,
-`/stores/[store]`, `/search`, `/list` (localStorage shopping list + `/api/items`), `/about`.
+`/stores/[store]`, `/search`, `/list` (localStorage shopping list + `/api/items`), `/about`, `/bot`.
 All pages render per request (`force-dynamic`): there's no ISR cache on Workers. All data comes from
 D1 (`web/lib/db.ts`; queries in `lib/catalog.ts`, `lib/area.ts`). `lib/memo.ts` adds a per-instance
 cache; it must only share settled values (Workers drop a promise when the request that created it
 ends) and never caches null. `web/worker.ts` is the Worker entry: while D1 has no `overview` (before
 the first sync) or can't be read, pages answer 503 + Retry-After (search engines keep the pages);
-`/api/*` always reaches the app. `/api/health` reports freshness; `/api/sync` takes the pushes.
+`/api/*` and `/.well-known/*` always reach the app. `/api/health` reports freshness; `/api/sync` takes the pushes.
 Local: `npm --prefix web run preview` (built Worker + local D1; `.dev.vars` holds a SYNC_TOKEN).
 Deploy: `npm --prefix web run deploy` (needs `wrangler` login; `SYNC_TOKEN` is a Worker secret,
 `NEXT_PUBLIC_SITE_URL` is a build-time value).

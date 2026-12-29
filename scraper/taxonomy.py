@@ -94,7 +94,7 @@ EXCLUDED = _rx(
 )
 
 # Party shelves, whatever their department: cups, plates and cutlery for one use are ours, decorations aren't.
-PARTY = _rx("party", "single use", "disposable tableware")
+PARTY = _rx("party$", "party (?:supplies|accessories)", "single use", "disposable tableware")
 DECORATIONS = _rx("ball?oons?", "helium", "candles?", "decorations?", "horns?\\b", "hats?\\b", "masks\\b", "christmas")
 
 # Store top-level category → candidate aisles, most likely first.

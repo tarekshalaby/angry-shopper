@@ -34,6 +34,9 @@ class Rules(unittest.TestCase):
             self.assertEqual(self.shelf(*where, "Paper Cups with Balloon Design"), "household/wraps-bags", where)
             self.assertEqual(self.shelf(*where, "Eden Dinner Plate"), "default", where)   # for the model to judge
 
+    def test_party_food_is_food(self) -> None:
+        self.assertEqual(self.shelf("Bakery", "Party Bread", "Mini Buns"), "bakery/bread")
+
     def test_look_alike_words(self) -> None:
         self.assertEqual(self.shelf("Household", "", "Ariel Stain Remover"), "household/laundry")
         self.assertEqual(self.shelf("Household", "", "Stainless Steel Tumbler"), "default")

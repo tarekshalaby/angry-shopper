@@ -29,6 +29,7 @@ from supabase import create_client
 
 import robots
 from bot import USER_AGENT
+from gaps import Gaps
 from store_db import finish_run, save_products, start_run
 
 load_dotenv()
@@ -96,8 +97,9 @@ async def get_json(client: httpx.AsyncClient, url: str, params: dict[str, Any]) 
     raise AssertionError("unreachable")
 
 
-async def fetch_all(max_shelves: int | None = None) -> list[dict[str, Any]]:
+async def fetch_all(max_shelves: int | None = None) -> tuple[list[dict[str, Any]], Gaps]:
     products: dict[str, dict[str, Any]] = {}
+    gaps = Gaps()
     base = {"serve": "now", "warehouseId": WAREHOUSE_ID}
     async with httpx.AsyncClient(headers=HEADERS, timeout=30, follow_redirects=False) as client:
         await robots.check(client, f"{BASE}/subcategories?serve=now", f"{BASE}/subcategories/1?serve=now", pace=REQUEST_DELAY)
@@ -114,11 +116,12 @@ async def fetch_all(max_shelves: int | None = None) -> list[dict[str, Any]]:
             except RuntimeError as e:
                 if "refused" in str(e):
                     raise
-                log.error("[BREADFAST → %s] failed: %s", label, e)
+                gaps.missed(f"BREADFAST → {label}", e)
                 continue
             except Exception as e:
-                log.error("[BREADFAST → %s] failed: %s", label, e)
+                gaps.missed(f"BREADFAST → {label}", e)
                 continue
+            gaps.read()
             for item in items if isinstance(items, list) else []:
                 parsed = parse_item(item, cat["name"], sub["name"])
                 if parsed:
@@ -127,7 +130,7 @@ async def fetch_all(max_shelves: int | None = None) -> list[dict[str, Any]]:
                      len(items) if isinstance(items, list) else 0)
 
     log.info("[BREADFAST] fetched %d products", len(products))
-    return list(products.values())
+    return list(products.values()), gaps
 
 
 def main() -> int:
@@ -137,7 +140,7 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.dry_run:
-        items = asyncio.run(fetch_all(args.max_shelves))
+        items, _ = asyncio.run(fetch_all(args.max_shelves))
         for p in items[:5]:
             log.info("  %s", p)
         return 0 if items else 1
@@ -146,10 +149,10 @@ def main() -> int:
     vendor_id = db.table("vendors").select("id").eq("slug", "breadfast").single().execute().data["id"]
     run_id = start_run(db, vendor_id)
     try:
-        items = asyncio.run(fetch_all())
+        items, gaps = asyncio.run(fetch_all())
         if not items:
             raise RuntimeError("no products fetched")
-        changes = save_products(db, "BREADFAST", vendor_id, items)
+        changes = save_products(db, "BREADFAST", vendor_id, items, gaps)
         finish_run(db, run_id, products_seen=len(items), price_changes=changes)
         return 0
     except Exception as e:

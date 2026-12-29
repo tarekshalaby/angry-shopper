@@ -1,6 +1,6 @@
 import type { Metadata } from 'next'
 import { Container } from '@/components/Layout'
-import { BOT_USER_AGENT, KEY_DIRECTORY } from '@/lib/bot'
+import { BOT_CONTACT, BOT_USER_AGENT, KEY_DIRECTORY } from '@/lib/bot'
 
 export const metadata: Metadata = {
   title: 'Our bot',
@@ -14,8 +14,18 @@ export default function BotPage() {
       <h1 className="font-display text-4xl font-extrabold tracking-tight sm:text-5xl">Our bot</h1>
       <p className="mt-4 text-lg text-ink-2">
         The Angry Shopper compares grocery prices in Cairo. A bot called AngryShopper reads those prices from
-        supermarkets’ online shops. The Angry Shopper runs it, and only for this website. This page is for the people
-        who run those shops.
+        supermarkets’ online shops. This page is for the people who run those shops.
+      </p>
+
+      <h2 className="mt-10 font-display text-2xl font-extrabold">Who runs it</h2>
+      <p className="mt-2 text-ink-2">
+        The Angry Shopper, a free price-comparison service for shoppers in Cairo, Egypt. It uses the bot only for
+        theangryshopper.com.
+      </p>
+
+      <h2 className="mt-10 font-display text-2xl font-extrabold">How to contact us</h2>
+      <p className="mt-2 text-ink-2">
+        Write to <a href={`mailto:${BOT_CONTACT}`} className="underline">{BOT_CONTACT}</a>.
       </p>
 
       <h2 className="mt-10 font-display text-2xl font-extrabold">What it reads</h2>

@@ -1,0 +1,264 @@
+import asyncio
+import json
+import random
+import re
+import sys
+import unittest
+from collections.abc import Callable
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import httpx
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scraper"))
+
+import breadfast
+import magento
+import metro
+import oscar
+import store_db
+import talabat
+from gaps import Gaps
+
+DOWN = httpx.ReadTimeout("")
+
+
+async def no_wait(_: float) -> None:
+    return None
+
+
+def read(scrape: Callable, answer: Callable[[httpx.Request], httpx.Response]) -> object:
+    """Runs a scraper against a pretend shop. An answer of None means the shop doesn't respond."""
+    def reply(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        response = answer(request)
+        if response is None:
+            raise DOWN
+        return response
+
+    class Client(httpx.AsyncClient):
+        def __init__(self, **kw: object) -> None:
+            super().__init__(**kw, transport=httpx.MockTransport(reply))
+
+    with patch.object(httpx, "AsyncClient", Client), patch.object(asyncio, "sleep", no_wait):
+        return asyncio.run(scrape())
+
+
+class Saving(unittest.TestCase):
+    def gone(self, seen: int, gaps: list[str]) -> int:
+        """How many of a store's 20 products are marked as gone after a reading that saw the first few."""
+        item = {"title": "Milk", "price": 10.0, "original_price": 10.0}
+        held = {str(n): {"id": n, "sku": str(n), "delisted_at": None, "row_hash": store_db.row_hash(item), **item}
+                for n in range(20)}
+        db = MagicMock()
+        with patch.object(store_db, "load_existing", return_value=held):
+            store_db.save_products(db, "SHOP", "v", [{"sku": str(n), **item} for n in range(seen)], gaps)
+        return sum(len(call.args[1]) for call in db.table().update().in_.call_args_list)
+
+    def test_products_a_store_stopped_listing_are_gone(self) -> None:
+        self.assertEqual(self.gone(20, []), 0)
+        self.assertEqual(self.gone(19, []), 1)
+
+    def test_nothing_is_gone_when_a_page_failed(self) -> None:
+        self.assertEqual(self.gone(19, ["Health & Beauty, page 26"]), 0)
+
+    def test_nothing_is_gone_when_much_is_missing(self) -> None:
+        self.assertEqual(self.gone(17, []), 0)
+
+
+class BigShop:
+    """A Magento shop. Like the real ones, a search shows 10,000 products at most and then says it has a few less."""
+
+    def __init__(self, products: int, broken: str | None = None, stocked: Callable[[int], bool] = lambda n: True) -> None:
+        prices = random.Random(1)
+        self.prices = [round(prices.lognormvariate(4.6, 1), 2) for _ in range(products)]
+        self.broken, self.stocked = broken, stocked
+        self.asked: list[tuple[str, str | None]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        query, branch = json.loads(request.content)["query"], request.headers.get("sourcecode")
+        self.asked.append((query, branch))
+        asked = re.search(r'from: "([\d.]+)", to: "([\d.]+)"', query)
+        low, high = map(float, asked.groups()) if asked else (0, 1e9)
+        found = [n for n, price in enumerate(self.prices) if low <= price <= high]
+        size, page = int(re.search(r"pageSize: (\d+)", query)[1]), int((re.search(r"currentPage: (\d+)", query) or "11")[1])
+        shown = found[:10_000][(page - 1) * size:page * size]
+        if self.broken in map(str, shown) and "items" in query:
+            return httpx.Response(200, json={"errors": [{"message": "Internal server error"}]})
+        items = [{"sku": str(n), "name": f"Product {n}", "url_key": str(n),
+                  "stock_status": "IN_STOCK" if not branch or self.stocked(n) else "OUT_OF_STOCK",
+                  "price_range": {"minimum_price": {"regular_price": {"value": self.prices[n]},
+                                                    "final_price": {"value": self.prices[n]}}}} for n in shown]
+        return httpx.Response(200, json={"data": {"products": {
+            "total_count": min(len(found), 9_995), "items": items,
+            "page_info": {"total_pages": -(-min(len(found), 9_995) // size)}}}})
+
+
+class Magento(unittest.TestCase):
+    def test_a_shop_bigger_than_a_search_is_read_whole(self) -> None:
+        shop = BigShop(28_900)
+        items, gaps = read(lambda: magento.fetch_store(magento.STORES["spinneys"], []), shop)
+        self.assertEqual({i["sku"] for i in items}, {str(n) for n in range(28_900)})
+        self.assertEqual(gaps, [])
+        self.assertLess(len(shop.asked), 90)        # 58 full pages, one more per price range, and finding the ranges
+
+    def test_a_smaller_shop_takes_one_search(self) -> None:
+        shop = BigShop(8_900)
+        items, _ = read(lambda: magento.fetch_store(magento.STORES["gourmet"], []), shop)
+        self.assertEqual(len(items), 8_900)
+        self.assertEqual(len(shop.asked), 1 + 18)
+        self.assertFalse(any("price: {" in query for query, _ in shop.asked))
+
+    def test_branches_are_asked_about_every_product_too(self) -> None:
+        shop = BigShop(12_000, stocked=lambda n: n % 2 == 0)
+        items, _ = read(lambda: magento.fetch_store(magento.STORES["seoudi"], [{"code": "b1", "name": "Dokki", "bit": 3}]), shop)
+        self.assertEqual({i["sku"]: i["branch_mask"] for i in items}, {str(n): 0 if n % 2 else 8 for n in range(12_000)})
+
+    def test_one_bad_product_costs_only_its_neighbours(self) -> None:
+        items, gaps = read(lambda: magento.fetch_store(magento.STORES["gourmet"], []), BigShop(1_200, broken="620"))
+        self.assertEqual({str(n) for n in range(1_200)} - {i["sku"] for i in items}, {str(n) for n in range(600, 650)})
+        self.assertEqual(len(gaps), 1)
+
+    def test_a_shop_that_goes_down_is_left_alone(self) -> None:
+        shop = BigShop(8_900)
+        requests: list[int] = []
+
+        def answer(request: httpx.Request) -> httpx.Response | None:
+            requests.append(1)
+            return shop(request) if len(requests) <= 5 else None
+
+        with self.assertRaisesRegex(RuntimeError, "3 pages in a row failed"):
+            read(lambda: magento.fetch_store(magento.STORES["gourmet"], []), answer)
+        self.assertEqual(len(requests), 5 + 4 * magento.MAX_RETRIES)     # the page, then three of its chunks
+
+
+def metro_page(products: list[int], pages: int) -> httpx.Response:
+    cards = "".join(
+        f'<div class="product-card card" data-id="{n}"><a href="https://www.metro-markets.com/product/{n}"><h5>P{n}</h5></a>'
+        f'<span class="after">{n}.50</span></div>' for n in products)
+    return httpx.Response(200, text=f'<main>{cards}<a href="?page={pages}">last</a></main>')
+
+
+@patch.object(metro, "CATEGORIES", {1: "Fruit", 2: "Milk", 3: "Soap", 4: "Tea"})
+class Metro(unittest.TestCase):
+    """Four shelves of three pages, two products a page: shelf 2, page 3 holds products 231 and 232."""
+
+    BRANCHES = [{"code": str(n), "name": f"Branch {n}", "bit": n} for n in range(6)]
+
+    def setUp(self) -> None:
+        self.asked: list[str] = []
+
+    def shop(self, fails: Callable[[str, int], bool], branch_fails: Callable[[str], bool] = lambda code: False) -> Callable:
+        def answer(request: httpx.Request) -> httpx.Response | None:
+            shelf, page = request.url.path.rpartition("/")[2], int(request.url.params.get("page", 1))
+            if shelf == "select-my-branch":
+                return httpx.Response(200, text='<input name="_token" value="t">')
+            if shelf == "choose-my-branch2":
+                code = dict(p.split("=") for p in request.content.decode().split("&"))["branchId"]
+                self.asked.append(f"branch {code}")
+                return None if branch_fails(code) else httpx.Response(200, headers={"set-cookie": f"branch={code}"})
+            in_branch = "branch=" in request.headers.get("cookie", "")
+            if not in_branch:
+                self.asked.append(f"{shelf}/{page}")
+                if fails(shelf, page):
+                    return None
+            products = [int(shelf) * 100 + page * 10 + n for n in (1, 2)]
+            return metro_page(products[:1] if in_branch else products, 3)     # a branch has every other product
+        return answer
+
+    def test_a_failed_page_costs_only_itself_and_is_reported(self) -> None:
+        items, gaps = read(metro.fetch_all, self.shop(lambda shelf, page: (shelf, page) == ("2", 2)))
+        self.assertEqual(len(items), 4 * 3 * 2 - 2)
+        self.assertIn("231", {i["sku"] for i in items})
+        self.assertEqual(gaps, ["METRO → Milk (2), page 2"])
+        self.assertEqual(self.asked.count("2/2"), metro.MAX_RETRIES)
+
+    def test_a_site_that_is_down_is_left_alone(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "3 pages in a row failed"):
+            read(metro.fetch_all, self.shop(lambda shelf, page: shelf > "1"))
+        self.assertEqual(self.asked, ["1/1", "1/2", "1/3"] + [f"{n}/1" for n in (2, 3, 4) for _ in range(metro.MAX_RETRIES)])
+
+    def test_branches_that_do_not_answer_keep_their_stock(self) -> None:
+        old = {str(shelf * 100 + page * 10 + n): 0b111111 for shelf in (1, 2, 3, 4) for page in (1, 2, 3) for n in (1, 2)}
+        with patch.object(metro, "rotation", lambda branches: branches):
+            items, _ = read(lambda: metro.fetch_all(self.BRANCHES, old),
+                            self.shop(lambda *_: False, lambda code: code in "0245"))
+        masks = {i["sku"]: i["branch_mask"] for i in items}
+        # 0 fails, 1 answers, 2 fails, 3 answers, 4 and 5 fail
+        self.assertEqual((masks["111"], masks["112"]), (0b111111, 0b110101))
+
+        self.asked.clear()
+        with patch.object(metro, "rotation", lambda branches: branches):
+            read(lambda: metro.fetch_all(self.BRANCHES, old), self.shop(lambda *_: False, lambda code: True))
+        self.assertEqual({a for a in self.asked if "branch" in a}, {"branch 0", "branch 1", "branch 2"})
+
+    def test_it_stops_in_time_for_the_other_stores(self) -> None:
+        with patch.object(metro, "MINUTES", -1), self.assertRaisesRegex(RuntimeError, "out of time"):
+            read(metro.fetch_all, self.shop(lambda *_: False))
+        with patch.object(metro, "MINUTES", metro.MINUTES_PER_BRANCH - 1):
+            read(lambda: metro.fetch_all(self.BRANCHES, {"111": 1}), self.shop(lambda *_: False))
+        self.assertFalse([a for a in self.asked if "branch" in a])
+
+
+class OtherStores(unittest.TestCase):
+    """The second of three shelves fails: the other two are read, and it's reported."""
+
+    def test_breadfast(self) -> None:
+        def answer(request: httpx.Request) -> httpx.Response | None:
+            shelf = request.url.path.rpartition("/")[2]
+            if shelf == "subcategories":
+                return httpx.Response(200, json={"data": {"categories": [
+                    {"name": "Food", "subcategories": [{"id": n, "name": f"Shelf {n}"} for n in (1, 2, 3)]}]}})
+            return None if shelf == "2" else httpx.Response(200, json=[
+                {"id": f"p{shelf}", "name": {"en": "Milk"}, "price": 10, "stock": 1}])
+
+        items, gaps = read(breadfast.fetch_all, answer)
+        self.assertEqual([i["sku"] for i in items], ["p1", "p3"])
+        self.assertEqual(gaps, ["BREADFAST → Food → Shelf 2"])
+
+    def test_oscar(self) -> None:
+        def answer(request: httpx.Request) -> httpx.Response | None:
+            body = json.loads(request.content)
+            if "LoadConfig" in request.url.path:
+                return httpx.Response(200, json={"EC_Menu": [{"EnglishName": "Food", "Code": 9}]})
+            if "CatalogSubs" in request.url.path:
+                return httpx.Response(200, json={"Subs": [{"EnglishName": f"Shelf {n}", "Code": n} for n in (1, 2, 3)]})
+            return None if body["menucode"] == "2" else httpx.Response(200, json={
+                "Pagination_Data": {"TotalPages": 1}, "Products": [{"n": body["menucode"]}]})
+
+        with patch.object(oscar, "parse_item", lambda item, *_: {"sku": item["n"]}):
+            items, gaps = read(oscar.fetch_all, answer)
+        self.assertEqual([i["sku"] for i in items], ["1", "3"])
+        self.assertEqual(gaps, ["OSCAR → Food → Shelf 2, page 1"])
+
+    def test_talabat(self) -> None:
+        def answer(request: httpx.Request) -> httpx.Response | None:
+            if request.url.host != "www.talabat.com":
+                return httpx.Response(500)
+            shelf = request.url.params["subCategorySlug"]
+            return None if shelf == "s2" else httpx.Response(200, json={"pageProps": {"initialState": {
+                "categories": [{"name": "Food", "slug": "food", "subCategories": [
+                    {"name": f"Shelf {n}", "slug": f"s{n}", "count": 1} for n in (1, 2, 3)]}],
+                "itemsData": {"pageCount": 1, "items": [{"id": shelf, "sku": shelf, "title": "Milk", "price": 10}]}}}})
+
+        items, gaps = read(talabat.fetch_all, answer)
+        self.assertEqual([i["sku"] for i in items], ["s1", "s3"])
+        self.assertEqual(gaps, ["TALABAT → Food → Shelf 2, page 1"])
+
+
+class Counting(unittest.TestCase):
+    def test_only_failures_in_a_row_mean_the_site_is_down(self) -> None:
+        gaps = Gaps()
+        for page in "abcd":
+            gaps.missed(page, DOWN)
+            gaps.read()
+        gaps.missed("e", DOWN)
+        gaps.missed("f", DOWN)
+        with self.assertRaisesRegex(RuntimeError, r"3 pages in a row failed, so the site must be down: ReadTimeout\(''\)"):
+            gaps.missed("g", DOWN)
+        self.assertEqual(gaps, list("abcdefg"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -612,7 +612,7 @@ class OncePerDayTests(unittest.TestCase):
             patch.object(talabat, "last_success", return_value=(
                 hours and datetime.now(timezone.utc) - timedelta(hours=hours))),
             patch.object(talabat, "fetch_product_rows", return_value=[OLD]),
-            patch.object(talabat, "fetch_source", new=AsyncMock(return_value=[OLD])) as fetch,
+            patch.object(talabat, "fetch_source", new=AsyncMock(return_value=([OLD], []))) as fetch,
             patch.object(talabat, "validate_items"),
             patch.object(talabat, "start_run", return_value="run"),
             patch.object(talabat, "save_products", return_value=0),

@@ -13,7 +13,7 @@ concurrency:
 jobs:
   scrape:
     runs-on: ubuntu-latest
-    timeout-minutes: 180   # Metro crawls each branch (~80 min)
+    timeout-minutes: 180
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
@@ -35,6 +35,7 @@ jobs:
       - run: pip install -r requirements.txt
 
       - name: Scrape stores
+        timeout-minutes: 160   # a store that hangs must not keep the others off the website
         run: |
           python scraper/magento.py & magento=$!
           python scraper/metro.py & metro=$!

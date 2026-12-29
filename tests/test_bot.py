@@ -64,7 +64,7 @@ class Talabat(unittest.TestCase):
 
         with patch.object(talabat.httpx, "AsyncClient", Client), patch.object(talabat.asyncio, "sleep", no_wait):
             try:
-                return talabats, asyncio.run(talabat.fetch_all())
+                return talabats, asyncio.run(talabat.fetch_all())[0]
             except RuntimeError as e:
                 return talabats, str(e)
 

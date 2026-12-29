@@ -77,6 +77,11 @@ def load_existing(db: Client, vendor_id: str) -> dict[str, dict[str, Any]]:
     return {r["sku"]: r for r in rows}
 
 
+def listed_skus(db: Client, vendor_id: str) -> list[str]:
+    return [r["sku"] for r in fetch_all(db, "products", "id,sku", vendor_id=("eq", vendor_id),
+                                        delisted_at=("is_", "null"))]
+
+
 def _money(v: Any) -> str:
     """Format a price the way Postgres prints numeric(10, 2): PostgREST receives the float's
     repr and rounds half away from zero."""
@@ -143,11 +148,12 @@ def product_ids(db: Client, vendor_id: str, skus: list[str]) -> dict[str, str]:
     return out
 
 
-def save_products(db: Client, label: str, vendor_id: str, items: list[dict[str, Any]]) -> int:
+def save_products(db: Client, label: str, vendor_id: str, items: list[dict[str, Any]], gaps: list[str]) -> int:
     """
     Write only what changed: new products, products whose details changed, and products
     that came back after being delisted. Log a price_history row for every new product or
-    price change, and mark products the store no longer lists. Returns the number of
+    price change, and mark products the store no longer lists, unless there are parts of the
+    store this scrape couldn't read (gaps): what's missing may be there. Returns the number of
     price changes.
 
     Each item needs: sku, title, price, original_price; optional: barcode, brand, category,
@@ -184,7 +190,11 @@ def save_products(db: Client, label: str, vendor_id: str, items: list[dict[str, 
     seen = {i["sku"] for i in items}
     listed = [r for r in existing.values() if not r["delisted_at"]]
     gone = [r["id"] for r in listed if r["sku"] not in seen]
-    if gone and len(seen) < MIN_SEEN_RATIO * len(listed):
+    if gone and gaps:
+        log.warning("[%s] %d products weren't seen, but %d parts of the store weren't read (%s…); not delisting anything",
+                    label, len(gone), len(gaps), gaps[0])
+        gone = []
+    elif gone and len(seen) < MIN_SEEN_RATIO * len(listed):
         log.warning("[%s] only saw %d of %d listed products; not delisting anything",
                     label, len(seen), len(listed))
         gone = []

@@ -37,6 +37,7 @@ from supabase import create_client
 
 import robots
 from bot import USER_AGENT
+from gaps import Gaps
 from store_db import finish_run, save_products, start_run
 
 load_dotenv()
@@ -150,8 +151,9 @@ def leaves(nodes: list[dict[str, Any]], path: list[str]) -> list[tuple[list[str]
     return out
 
 
-async def fetch_all(max_shelves: int | None = None) -> list[dict[str, Any]]:
+async def fetch_all(max_shelves: int | None = None) -> tuple[list[dict[str, Any]], Gaps]:
     products: dict[str, dict[str, Any]] = {}
+    gaps = Gaps()
     session = f"APP-{uuid.uuid4()}"
     async with httpx.AsyncClient(headers=HEADERS, timeout=60, follow_redirects=False) as client:
         await robots.check(client, f"{BASE}/LoadConfig", f"{BASE}/CatalogSubs", f"{BASE}/GetProductsPaginationNew", pace=REQUEST_DELAY)
@@ -166,8 +168,9 @@ async def fetch_all(max_shelves: int | None = None) -> list[dict[str, Any]]:
                     "catalogCode": str(top["Code"]), "storeCode": "", "regionCode": "",
                     "orderBySectionOrder": True,
                 })).get("Subs") or []
+                gaps.read()
             except Exception as e:
-                log.error("[OSCAR → %s] sub-categories failed: %s", name, e)
+                gaps.missed(f"OSCAR → {name}, sub-categories", e)
                 subs = []
             shelves.extend(leaves(subs, [name]) if subs else [([name], str(top["Code"]))])
         log.info("[OSCAR] %d categories, %d shelves", len(tops), len(shelves))
@@ -186,11 +189,12 @@ async def fetch_all(max_shelves: int | None = None) -> list[dict[str, Any]]:
                 except RuntimeError as e:
                     if "refused" in str(e):
                         raise
-                    log.error("[OSCAR → %s] page %d failed: %s", label, page, e)
+                    gaps.missed(f"OSCAR → {label}, page {page}", e)
                     break
                 except Exception as e:
-                    log.error("[OSCAR → %s] page %d failed: %s", label, page, e)
+                    gaps.missed(f"OSCAR → {label}, page {page}", e)
                     break
+                gaps.read()
                 pages = int((data.get("Pagination_Data") or {}).get("TotalPages") or 0)
                 items = data.get("Products") or []
                 for item in items:
@@ -204,7 +208,7 @@ async def fetch_all(max_shelves: int | None = None) -> list[dict[str, Any]]:
                 log.info("[OSCAR] %d/%d shelves, %d products so far", i, len(shelves), len(products))
 
     log.info("[OSCAR] fetched %d products", len(products))
-    return list(products.values())
+    return list(products.values()), gaps
 
 
 def main() -> int:
@@ -214,7 +218,7 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.dry_run:
-        items = asyncio.run(fetch_all(args.max_shelves))
+        items, _ = asyncio.run(fetch_all(args.max_shelves))
         for p in items[:5]:
             log.info("  %s", p)
         with_barcode = sum(1 for p in items if p["barcode"])
@@ -225,10 +229,10 @@ def main() -> int:
     vendor_id = db.table("vendors").select("id").eq("slug", "oscar").single().execute().data["id"]
     run_id = start_run(db, vendor_id)
     try:
-        items = asyncio.run(fetch_all())
+        items, gaps = asyncio.run(fetch_all())
         if not items:
             raise RuntimeError("no products fetched")
-        changes = save_products(db, "OSCAR", vendor_id, items)
+        changes = save_products(db, "OSCAR", vendor_id, items, gaps)
         finish_run(db, run_id, products_seen=len(items), price_changes=changes)
         return 0
     except Exception as e:

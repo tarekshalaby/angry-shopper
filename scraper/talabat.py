@@ -52,6 +52,7 @@ from supabase import create_client
 
 import robots
 from bot import USER_AGENT, approved, signature
+from gaps import Gaps
 from store_db import fetch_all as fetch_product_rows
 from store_db import finish_run, last_success, save_products, start_run
 
@@ -152,8 +153,9 @@ async def fetch_page(client: httpx.AsyncClient, cat: str, sub: str, page: int, s
     raise AssertionError("unreachable")
 
 
-async def fetch_all(max_shelves: int | None = None) -> list[dict[str, Any]]:
+async def fetch_all(max_shelves: int | None = None) -> tuple[list[dict[str, Any]], Gaps]:
     products: dict[str, dict[str, Any]] = {}
+    gaps = Gaps()
     async with httpx.AsyncClient(headers=HEADERS, timeout=30, follow_redirects=False) as client:
         signed = await approved(client)
         log.info("[%s] %s", BRANCH["label"],
@@ -181,11 +183,12 @@ async def fetch_all(max_shelves: int | None = None) -> list[dict[str, Any]]:
                 except RuntimeError as e:
                     if "403" in str(e):
                         raise
-                    log.error("[%s → %s] page %d failed: %s", BRANCH["label"], label, page, e)
+                    gaps.missed(f"{BRANCH['label']} → {label}, page {page}", e)
                     break
                 except Exception as e:
-                    log.error("[%s → %s] page %d failed: %s", BRANCH["label"], label, page, e)
+                    gaps.missed(f"{BRANCH['label']} → {label}, page {page}", e)
                     break
+                gaps.read()
                 data = state.get("itemsData") or {}
                 items = data.get("items") or []
                 pages = data.get("pageCount") or pages
@@ -206,7 +209,7 @@ async def fetch_all(max_shelves: int | None = None) -> list[dict[str, Any]]:
 
     with_barcode = sum(1 for p in products.values() if p["barcode"])
     log.info("[%s] fetched %d products (%d with barcodes)", BRANCH["label"], len(products), with_barcode)
-    return list(products.values())
+    return list(products.values()), gaps
 
 
 async def fetch_source(
@@ -219,25 +222,26 @@ async def fetch_source(
     last_good: datetime | None = None,
     full_read: bool = False,
     paid_only: bool = False,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], Gaps]:
+    """The products, and the pages that couldn't be read. The Apify sources judge for themselves what has gone."""
     if source == "memo23":
         from carrefour_memo23 import fetch_all as fetch_carrefour
 
         return await fetch_carrefour(
             known_products or [], last_success=last_good, full=full_read, paid_only=paid_only,
             max_products=max_products, max_cost=max_cost,
-        )
+        ), Gaps()
     max_cost = 30 if max_cost is None else max_cost
     if source == "apify":
         from talabat_apify import fetch_all as fetch_apify
 
-        return await fetch_apify(BRANCH, max_products=max_products, max_cost=max_cost)
+        return await fetch_apify(BRANCH, max_products=max_products, max_cost=max_cost), Gaps()
     if source == "apify-maf":
         from carrefour_apify import fetch_all as fetch_carrefour_apify
 
         return await fetch_carrefour_apify(
             known_products or [], max_products=max_products, max_cost=max_cost,
-        )
+        ), Gaps()
     return await fetch_all(max_shelves)
 
 
@@ -307,7 +311,7 @@ def main() -> int:
 
     if args.dry_run:
         try:
-            items = asyncio.run(fetch_source(
+            items, _ = asyncio.run(fetch_source(
                 args.source, max_shelves=args.max_shelves,
                 max_products=args.max_products, max_cost=args.max_cost,
                 known_products=known_products, last_good=last_good, full_read=args.full_read, paid_only=args.paid_only,
@@ -325,12 +329,12 @@ def main() -> int:
         vendor_id = db.table("vendors").select("id").eq("slug", args.store).single().execute().data["id"]
     run_id = start_run(db, vendor_id)
     try:
-        items = asyncio.run(fetch_source(
+        items, gaps = asyncio.run(fetch_source(
             args.source, max_cost=args.max_cost, known_products=known_products,
             last_good=last_good, full_read=args.full_read, paid_only=args.paid_only,
         ))
         validate_items(args.store, args.source, items, None)
-        changes = save_products(db, BRANCH["label"], vendor_id, items)
+        changes = save_products(db, BRANCH["label"], vendor_id, items, gaps)
         finish_run(db, run_id, products_seen=len(items), price_changes=changes)
         return 0
     except Exception as e:

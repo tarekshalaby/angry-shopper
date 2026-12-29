@@ -4,7 +4,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import { useState } from 'react'
 import { SearchIcon, XIcon } from './icons'
 
-export function SearchBox({ size = 'md', autoFocus = false, placeholder = 'Search 35,000 products…' }: {
+export function SearchBox({ size = 'md', autoFocus = false, placeholder = 'Search for a product or brand' }: {
   size?: 'md' | 'lg'
   autoFocus?: boolean
   placeholder?: string

@@ -2,8 +2,8 @@ import Link from 'next/link'
 import { Suspense } from 'react'
 import { cookies } from 'next/headers'
 import { AREA_COOKIE, getNeighbourhoods } from '@/lib/area'
-import { getShownStores } from '@/lib/catalog'
-import { inWords } from '@/lib/format'
+import { getOverview, getShownStores } from '@/lib/catalog'
+import { count, inWords } from '@/lib/format'
 import { STORES } from '@/lib/stores'
 import { AreaPicker } from './AreaPicker'
 import { Logo } from './Logo'
@@ -13,8 +13,11 @@ import { SearchBox } from './SearchBox'
 import { StoreTitle } from './StoreBadge'
 
 export async function Header() {
-  const [neighbourhoods, jar] = await Promise.all([getNeighbourhoods().catch(() => []), cookies()])
+  const [neighbourhoods, overview, jar] = await Promise.all([
+    getNeighbourhoods().catch(() => []), getOverview().catch(() => null), cookies(),
+  ])
   const current = jar.get(AREA_COOKIE)?.value ?? null
+  const products = overview && Math.floor(overview.items / 1000) * 1000
   return (
     <header className="sticky top-0 z-30 border-b border-line bg-paper/90 backdrop-blur">
       <Container className="flex h-16 items-center gap-4">
@@ -23,7 +26,7 @@ export async function Header() {
         </Link>
         <div className="hidden flex-1 lg:mx-auto lg:block lg:max-w-xl">
           <Suspense>
-            <SearchBox />
+            <SearchBox placeholder={products ? `Search ${count(products)} products…` : undefined} />
           </Suspense>
         </div>
         <div className="ml-auto flex items-center gap-3 lg:ml-0">

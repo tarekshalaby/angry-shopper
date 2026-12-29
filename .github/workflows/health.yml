@@ -46,6 +46,11 @@ jobs:
           problems=$(python scraper/health.py)
           status=$?
           set -e
+          # When the weekly branch lookup fails, stores keep their old branches, so nothing else would show it.
+          if [ "$(gh run list --workflow coverage.yml --status completed --limit 1 --json conclusion --jq '.[0].conclusion')" = failure ]; then
+            problems=$(printf '%s\n- The weekly branch lookup (coverage.yml) failed: a store keeps its old branches.' "$problems")
+            status=1
+          fi
           gh label create site-health --color B60205 --description "Stale prices or a failing scraper" 2>/dev/null || true
           issue=$(gh issue list --label site-health --state open --json number --jq '.[0].number')
           if [ "$status" -ne 0 ]; then

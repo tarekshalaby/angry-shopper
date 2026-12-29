@@ -13,7 +13,7 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
 | Database | Supabase free tier (PostgreSQL), project ref `ccqcgcdcsnyzklfyoxec` |
 | Schedule | GitHub Actions, 03:00 and 15:00 UTC (`.github/workflows/scrape.yml`); repo is public, so minutes are free |
 | Frontend | Next.js 16 App Router in `web/`, deployed to Cloudflare Workers via OpenNext; reads only its own Cloudflare D1 database (`angry-shopper`), never Supabase |
-| Monitoring | `.github/workflows/health.yml` (11:00 and 23:00 UTC): opens a `site-health` issue while prices or a store are stale |
+| Monitoring | `.github/workflows/health.yml` (11:00 and 23:00 UTC): opens a `site-health` issue while prices or a store are stale, or the last weekly branch lookup failed |
 
 ---
 

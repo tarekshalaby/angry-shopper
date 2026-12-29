@@ -303,45 +303,88 @@ class OtherStores(unittest.TestCase):
         self.assertEqual(gaps, ["TALABAT → Food → Shelf 2, page 1"])
 
 
+def served_by(code: str | None, name: str = "", *, on: bool = True, open: bool = True) -> dict:
+    """A district as the shops describe it."""
+    store = {"name": f"{code} branch ", "is_active": open, "storeSource": {"source_code": code}} if code else None
+    return {"name": f"{name} ", "is_active": on, "available_store": store}
+
+
 class Coverage(unittest.TestCase):
     """The weekly question which branch delivers where, for 53 places at five points each."""
 
     PLACES = json.loads(branches.NEIGHBOURHOODS.read_text())
+    DOKKI, NOBODY = served_by("DOKI"), served_by(None)
 
-    def ask(self, answer: Callable[[int], object], stores: tuple[str, ...] = ("spinneys",)) -> tuple[dict, int]:
+    def ask(self, on_the_map: Callable[[int], object], stores: tuple[str, ...] = ("spinneys",),
+            listed: dict[str, str] | None = None, cities: dict[str, list[dict]] | None = None) -> tuple[dict, int]:
+        """`listed` are the places to look up in the store's own list, `cities` is that list."""
         asked: list[str] = []
 
-        def post(_: object, url: str, **kw: object) -> httpx.Response:
+        def post(_: object, url: str, **kw: dict) -> httpx.Response:
             asked.append(url)
-            found = answer(len(asked))
+            query = kw["json"]["query"]
+            self.assertEqual(query.count("{"), query.count("}"), query)
+            if "country" in query:
+                found = [{"name": f"{name} ", "available_districts": districts} for name, districts in cities.items()]
+                return httpx.Response(200, json={"data": {"country": {"available_regions": [
+                    {"available_cities": found[:1]}, {"available_cities": None}, {"available_cities": found[1:]}]}}})
+            found = on_the_map(len(asked))
             if found is None:
                 raise DOWN
+            if found == "error":
+                return httpx.Response(200, json={"errors": [{"message": "Internal server error"}], "data": {"findStore": None}})
             return httpx.Response(200, json={"data": {"findStore": {"district": found}}})
 
         async def open_to_us(store: str) -> None:
             return None
 
-        with patch.object(branches.Client, "post", post), patch.object(branches, "check_rules", open_to_us):
+        with (patch.object(branches.Client, "post", post), patch.object(branches, "check_rules", open_to_us),
+              patch.object(branches, "LISTED", {"spinneys": listed or {}})):
             return branches.resolve(list(stores), self.PLACES), len(asked)
 
-    DOKKI = {"available_store": {"name": "Dokki ", "is_active": True, "storeSource": {"source_code": "DOKI"}}}
-
     def test_the_branches_a_store_names(self) -> None:
-        found, _ = self.ask(lambda n: self.DOKKI if n in (3, 6, 7) else {"available_store": None})
-        self.assertEqual(found["spinneys"]["branches"], {"DOKI": "Dokki"})
+        found, _ = self.ask(lambda n: self.DOKKI if n in (3, 6, 7) else self.NOBODY)
+        self.assertEqual(found["spinneys"]["branches"], {"DOKI": "DOKI branch"})
         self.assertEqual({place: codes for place, codes in found["spinneys"]["coverage"].items() if codes},
                          {p["slug"]: ["DOKI"] for p in self.PLACES[:2]})
 
     def test_a_store_that_names_none_keeps_what_we_saved(self) -> None:
-        found, asked = self.ask(lambda n: {"available_store": None} if n <= 265 else self.DOKKI, ("spinneys", "seoudi"))
+        found, asked = self.ask(lambda n: self.NOBODY if n <= 265 else self.DOKKI, ("spinneys", "seoudi"))
         self.assertEqual((list(found), asked), (["seoudi"], 2 * 265))
 
     def test_a_failed_question_keeps_what_we_saved(self) -> None:
-        self.assertEqual(self.ask(lambda n: None if n == 100 else self.DOKKI), ({}, 100))
+        for answer in (None, "error"):
+            self.assertEqual(self.ask(lambda n: answer if n == 100 else self.DOKKI), ({}, 100))
 
     def test_a_store_that_is_down_does_not_hold_up_the_others(self) -> None:
         found, asked = self.ask(lambda n: None if n == 1 else self.DOKKI, ("spinneys", "seoudi"))
         self.assertEqual((list(found), asked), (["seoudi"], 1 + 265))
+
+    CITIES = {"Zayed": [*[served_by("MAZ", f"{n}th District") for n in range(12)], *[served_by("ESTD")] * 2,
+                        served_by("MOA"), *[served_by("OFF", on=False), served_by("SHUT", open=False), served_by(None)] * 3],
+              "Downtown": [served_by("DOKI", "Tahrir Square"), served_by("MOK", "Abdin")]}
+
+    def test_places_the_map_gets_wrong_are_looked_up_in_the_stores_own_list(self) -> None:
+        # Two of 15 districts are enough to count for a town, one is not; closed ones never count
+        places = {"sheikh-zayed": "Zayed", "downtown": "Downtown", "abdeen": "Abdin"}
+        found, asked = self.ask(lambda n: served_by("SWLK") if n <= 5 else self.NOBODY, listed=places, cities=self.CITIES)
+        self.assertEqual({place: codes for place, codes in found["spinneys"]["coverage"].items() if codes},
+                         {self.PLACES[0]["slug"]: ["SWLK"], "sheikh-zayed": ["ESTD", "MAZ"], "downtown": ["DOKI", "MOK"],
+                          "abdeen": ["MOK"]})
+        self.assertEqual(asked, 265 + 1)
+
+    def test_a_list_adds_to_the_map(self) -> None:
+        found, _ = self.ask(lambda n: self.DOKKI, listed={"sheikh-zayed": "Zayed"}, cities=self.CITIES)
+        self.assertEqual(found["spinneys"]["coverage"]["sheikh-zayed"], ["DOKI", "ESTD", "MAZ"])
+
+    def test_a_place_that_left_the_list_keeps_what_we_saved(self) -> None:
+        found, _ = self.ask(lambda n: self.DOKKI, listed={"downtown": "Down Town"}, cities=self.CITIES)
+        self.assertEqual(found, {})
+
+    def test_every_listed_place_is_one_of_ours(self) -> None:
+        ours = {p["slug"] for p in self.PLACES}
+        for store, places in branches.LISTED.items():
+            self.assertLessEqual(set(places), ours, store)
 
 
 class Counting(unittest.TestCase):

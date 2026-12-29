@@ -268,7 +268,12 @@ branch; prices are the same at every branch. So:
   (Magento `findStore(lat,lng)`, Metro `POST /select-my-branch2`, Oscar's zone polygons, Gourmet's zone
   polygons from `/ge_location/location/boundarycollection/` then `…/switch/` once per zone) → tables
   `neighbourhoods` (fixed small `id`), `branches` (fixed `bit` 0–52 per store), `coverage` (mask).
-  A store whose lookup fails or names no branch at all keeps what was saved, and the run fails. (Between 6 and 13 Dec
+  The maps behind the Magento shops' `findStore` have holes (Spinneys' knows no branch for Downtown, Nozha, Faisal and
+  ten more, Seoudi's none for 6th of October), and five points miss branches in a large town. So the places in `LISTED`
+  are also looked up in the shop's own list of cities and districts (`country(id: "EG")`, one request), always by name:
+  asked for a city number they don't know, these shops return every district in the country. A branch counts for a city
+  if it serves a tenth of its districts. Hyper One's "Great Cairo (Electronics only)" is not for groceries.
+  A store whose lookup fails, or names no branch at all or for a place in `LISTED`, keeps what was saved, and the run fails. (Between 6 and 13 Dec
   2026 Spinneys changed `findStore` to the shape the others have. We took the empty answers for "delivers nowhere", and
   until 29 Dec the site showed all the Spinneys products it had as available everywhere.) One store by hand:
   `gh workflow run coverage.yml -f stores=spinneys`, not while a price reading is waiting to start (same queue).

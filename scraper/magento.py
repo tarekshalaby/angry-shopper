@@ -164,7 +164,7 @@ def parse_item(store: Store, item: dict[str, Any]) -> dict[str, Any] | None:
     return {
         "sku": item["sku"],
         "barcode": barcode,
-        "title": item["name"].strip(),
+        "title": item["name"].strip(" -"),        # Spinneys: "- LYCHEE DRINK - 320ML"
         "brand": brand,
         "category": category,
         "subcategory": subcategory,

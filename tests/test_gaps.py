@@ -103,7 +103,7 @@ class BigShop:
         shown = found[(page - 1) * size:page * size]
         if self.broken in map(str, shown) and "items" in query:
             return httpx.Response(200, json={"errors": [{"message": "Internal server error"}]})
-        items = [{"sku": str(n), "name": f"Product {n}", "url_key": str(n),
+        items = [{"sku": str(n), "name": f"- Product {n}  - ", "url_key": str(n),
                   "price_range": {"minimum_price": {"regular_price": {"value": self.prices[n]},
                                                     "final_price": {"value": self.prices[n]}}}} for n in shown]
         if "stock_status" in query:
@@ -125,7 +125,7 @@ class Magento(unittest.TestCase):
     def test_a_smaller_shop_takes_one_search(self) -> None:
         shop = BigShop(8_900)
         items, _ = read(lambda: magento.fetch_store(magento.STORES["gourmet"], []), shop)
-        self.assertEqual(len(items), 8_900)
+        self.assertEqual({i["title"] for i in items}, {f"Product {n}" for n in range(8_900)})
         self.assertEqual(len(shop.asked), 1 + 18)
         self.assertFalse(any("price: {" in query for query, _ in shop.asked))
 

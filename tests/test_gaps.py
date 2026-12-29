@@ -77,11 +77,12 @@ class BigShop:
 
     def __init__(self, products: int, broken: str | None = None, stocked: Callable[[int, str], bool] = lambda n, branch: True,
                  shuffles: bool = False, unsearchable: tuple[int, ...] = (), slips: tuple[int, ...] = (),
-                 leaves_out: bool = False) -> None:
+                 leaves_out: bool = False, stumbles: tuple[int, ...] = ()) -> None:
         prices = random.Random(1)
         self.prices = [round(prices.lognormvariate(4.6, 1), 2) for _ in range(products)]
         self.broken, self.stocked, self.shuffles, self.unsearchable = broken, stocked, shuffles, unsearchable
         self.leaves_out, self.slips = leaves_out, slips         # slips: only the branches' searches show these
+        self.stumbles = stumbles                                # the requests it answers in another order
         self.asked: list[tuple[str, str | None]] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -93,7 +94,7 @@ class BigShop:
         found = [n for n, price in enumerate(self.prices) if low <= price <= high and n not in hidden]
         if numbers := re.search(r"sku: { in: (\[.*?\])", query):
             found = [n for n in map(int, json.loads(numbers[1])) if n < len(self.prices)]
-        if self.shuffles or "sort: { name: ASC }" not in query:
+        if self.shuffles or len(self.asked) in self.stumbles or "sort: { name: ASC }" not in query:
             random.shuffle(found)
         found = found[:10_000]
         if branch and self.leaves_out:
@@ -102,7 +103,7 @@ class BigShop:
         shown = found[(page - 1) * size:page * size]
         if self.broken in map(str, shown) and "items" in query:
             return httpx.Response(200, json={"errors": [{"message": "Internal server error"}]})
-        items = [{"sku": str(n), "name": f"Product {n}", "url_key": str(n),
+        items = [{"sku": str(n), "name": f"- Product {n}  - ", "url_key": str(n),
                   "price_range": {"minimum_price": {"regular_price": {"value": self.prices[n]},
                                                     "final_price": {"value": self.prices[n]}}}} for n in shown]
         if "stock_status" in query:
@@ -124,7 +125,7 @@ class Magento(unittest.TestCase):
     def test_a_smaller_shop_takes_one_search(self) -> None:
         shop = BigShop(8_900)
         items, _ = read(lambda: magento.fetch_store(magento.STORES["gourmet"], []), shop)
-        self.assertEqual(len(items), 8_900)
+        self.assertEqual({i["title"] for i in items}, {f"Product {n}" for n in range(8_900)})
         self.assertEqual(len(shop.asked), 1 + 18)
         self.assertFalse(any("price: {" in query for query, _ in shop.asked))
 
@@ -167,8 +168,13 @@ class Magento(unittest.TestCase):
     def test_a_shop_that_does_not_show_all_it_has_leaves_gaps(self) -> None:
         items, gaps = read(lambda: magento.fetch_store(magento.STORES["seoudi"], []), BigShop(28_900, shuffles=True))
         self.assertLess(len(items), 28_900)
-        self.assertRegex(gaps[0], r"SEOUDI → ALL 1/\d+, \d+ different products of \d+")
+        self.assertRegex(gaps[0], r"SEOUDI → ALL 1/\d+, second look, \d+ different products of \d+")
         self.assertGreater(len(gaps), 3)            # each price range is counted by itself
+
+    def test_a_shop_that_changes_its_order_in_between_gets_a_second_look(self) -> None:
+        shop = BigShop(1_200, stumbles=(3, 5))      # its answers: the total, pages 1 to 3, and pages 1 to 3 again
+        items, gaps = read(lambda: magento.fetch_store(magento.STORES["seoudi"], []), shop)
+        self.assertEqual((len(items), gaps, len(shop.asked)), (1_200, [], 1 + 2 * 3))
 
     def test_a_shop_that_goes_down_is_left_alone(self) -> None:
         shop = BigShop(8_900)

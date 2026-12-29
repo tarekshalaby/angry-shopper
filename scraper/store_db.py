@@ -147,9 +147,9 @@ def save_products(db: Client, label: str, vendor_id: str, items: list[dict[str, 
     """
     Write only what changed: new products, products whose details changed, and products
     that came back after being delisted. Log a price_history row for every new product or
-    price change, and mark products the store no longer lists, unless there were pages this
-    scrape couldn't read (gaps): what's missing may be on them. Returns the number of price
-    changes.
+    price change, and mark products the store no longer lists, unless there are parts of the
+    store this scrape couldn't read (gaps): what's missing may be there. Returns the number of
+    price changes.
 
     Each item needs: sku, title, price, original_price; optional: barcode, brand, category,
     subcategory, url, image_url, in_stock, branch_mask.
@@ -186,7 +186,7 @@ def save_products(db: Client, label: str, vendor_id: str, items: list[dict[str, 
     listed = [r for r in existing.values() if not r["delisted_at"]]
     gone = [r["id"] for r in listed if r["sku"] not in seen]
     if gone and gaps:
-        log.warning("[%s] %d products weren't seen, but %d pages failed (%s…); not delisting anything",
+        log.warning("[%s] %d products weren't seen, but %d parts of the store weren't read (%s…); not delisting anything",
                     label, len(gone), len(gaps), gaps[0])
         gone = []
     elif gone and len(seen) < MIN_SEEN_RATIO * len(listed):

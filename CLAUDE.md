@@ -31,8 +31,12 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
 | Breadfast | JSON the app reads: `breadfast.com/warehouses-service/warehouses/subcategories[/{shelf}]`, one dark store (`WAREHOUSE_ID`), no login | none — title matching |
 | Oscar | JSON its (Flutter) app reads over plain HTTP: `92.205.179.211:777/api/service/new/…` (`LoadConfig` → categories, `CatalogSubs`, `GetProductsPaginationNew`), app key in the URL, no login; prices are chain-wide | photo file name is the barcode |
 
-- Magento: list everything with `products(search: "")`, 500 per page. Search caps at 10,000
-  results; above that (Seoudi) the scraper walks top-level categories instead.
+- Magento: list everything with `products(search: "")`, 500 per page. A search shows 10,000 products at most, and
+  **its total then reads just under that** (Spinneys: 9,995 of 28,900), so a shop above 9,000 is read in price ranges
+  that each fit in one search (`searches()` in magento.py). Until 29 Dec 2026 we took Spinneys' 9,995 for all of it,
+  and walked Seoudi's top-level categories, which leave out ~3,300 of its 27,800 products.
+  **Always ask for an order** (`sort: { name: ASC }`): without one Seoudi shuffles products between pages (27,787 rows
+  held only 22,123 different products). A search that shows fewer different products than its total counts as a gap.
 - talabat.com blocks scripts from the developer's home network. It answered honestly-identified requests from
   GitHub Actions until 14 Dec 2026; since then all its grocery pages and JSON return a Cloudflare browser
   challenge (403) there too (the home page and sitemap don't). On 28 Dec only the grocery pages were blocked:
@@ -174,6 +178,9 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
 - One name everywhere: `USER_AGENT` in `scraper/bot.py` (`BOT_USER_AGENT` in `web/lib/bot.ts`), linking to the public
   page `/bot`. **That page must stay true**: change it when a scraper's pace, schedule or list of stores changes.
   Every store it reads except Talabat answered this name normally from Actions on 28 Dec 2026.
+- The page also says who runs the bot and gives a contact, because Cloudflare asked for both: `bot@theangryshopper.com`
+  (`BOT_CONTACT` in `web/lib/bot.ts`). Cloudflare forwards its mail (dashboard → Compute → Email Service → Email
+  Routing); wrangler's login can't change that.
 - `scraper/robots.py`: every scraper calls `robots.check()` before it reads a site, and stops if the site's robots.txt
   keeps our bot out, asks for a slower pace than ours or can't be read (a 4xx answer means "no rules"). A new scraper
   must call it too; `tests/test_robots.py` proves each one asks first. `OPEN_TO_US` lists sites where the general rules
@@ -183,8 +190,10 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
   `/.well-known/http-message-signatures-directory` publishes the public half; `POST /api/bot-signature { host }`
   (same bearer token as `/api/sync`) returns headers for one site (`SIGNED_SITES`), good for two minutes.
 - **Applied to Cloudflare on 28 Dec 2026, waiting for review** (dashboard → BotBase → Submission history; operator "The
-  Angry Shopper", category Data Collection). If it says "Changes requested", edit that submission: a second one is
-  declined as a duplicate. `talabat.py` asks Cloudflare's checker
+  Angry Shopper", category Data Collection). They answered within a day with "Changes requested" (the page didn't name
+  who runs the bot, or a contact) and got it back on 29 Dec. If it says so again, use "Edit submission": saving returns
+  it for review, even with nothing changed in the form. A second submission is declined as a duplicate. `talabat.py`
+  asks Cloudflare's checker
   (`crawltest.com/cdn-cgi/web-bot-auth`: 200 = approved, 401 = unknown key) at the start of every run and signs its
   requests from the first run after approval. Until then it doesn't: from Actions on 28 Dec an unsigned grocery request
   got the usual browser challenge, but one signed with our unregistered key got a hard "you have been blocked" page.
@@ -209,6 +218,11 @@ scraper/build_catalog.py  → classify, link stores, deals, stats → pushed to 
 scraper/health.py         → is the site's data fresh? (health.yml)
 ```
 - `store_db.py`: shared upsert / change-only price history.
+- `gaps.py`: the pages a scraper couldn't read. Every scraper reports each page to its `Gaps` and hands them to
+  `save_products()`, which marks nothing as gone while there are any (on 29 Dec 2026 one failed page cost Metro 122
+  products). Three failures in a row mean the site is down: the scraper stops, and the store keeps its last prices.
+- Time limits: the "Scrape stores" step gets 160 of the job's 180 minutes, so the website is updated even if a store
+  hangs. Metro stops itself after 140.
 - `parse.py`: pack size, pack count, unit price, name tokens from titles.
 - `taxonomy.py`: 14 aisles / shelves. Rules first (store category → candidate aisles,
   keyword rules → shelf), then a naive Bayes model trained on rule results fills in
@@ -229,7 +243,7 @@ for hours). So:
 - `products` rows are only written when new or changed (scrapers compare the generated
   `row_hash` column with `store_db.row_hash`, so they don't download whole rows; keep the
   SQL and Python formulas in sync); products a store stops listing get
-  `delisted_at` (skipped if a scrape saw < 90% of the listed products).
+  `delisted_at` (skipped if a page couldn't be read, or a scrape saw < 90% of the listed products).
 - `price_history` gets a row only for new products or price changes.
 - Writes use `returning=minimal` (echoed rows count as egress); new product ids are looked up by sku.
 - The catalog lives only in the site's D1 (Supabase's `catalog` / `site_stats` tables are no longer
@@ -252,8 +266,8 @@ branch; prices are the same at every branch. So:
   `context_ge_msi_source_code` cookie instead), always POST (the CDNs cache GET by URL and ignore the
   header — a GET with the header once poisoned Hyper One's cache). Metro: one
   session per branch via `POST /choose-my-branch2`, ~9 min each, so all 21 take over 3 h (past the
-  job limit): each run crawls the next 10 in rotation (≤ 95 min) and keeps the stored bits of the
-  rest; a failed branch keeps its old bits. Prices come from the full catalogue every run.
+  job limit): each run crawls the next 10 in rotation, as far as its 140 minutes go, and keeps the stored
+  bits of the rest; a failed branch keeps its old bits. Prices come from the full catalogue every run.
 - `build_catalog.py` computes `catalog.nb_any` / `nb_multi` (neighbourhood ids where 1 / 2+ stores can
   deliver); offers carry `branches` (the mask). The site's header picker sets an `area` cookie;
   `web/lib/area.ts` filters (`json_each` on nb_*) and re-prices offers with BigInt masks.

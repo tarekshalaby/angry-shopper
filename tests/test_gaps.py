@@ -68,12 +68,16 @@ class Saving(unittest.TestCase):
 
 
 class BigShop:
-    """A Magento shop. Like the real ones, a search shows 10,000 products at most and then says it has a few less."""
+    """
+    A Magento shop. Like the real ones, a search shows 10,000 products at most and then says it has a few less.
+    Like Seoudi, it shows them in a new order every time it's asked, unless it's told which order to use.
+    """
 
-    def __init__(self, products: int, broken: str | None = None, stocked: Callable[[int], bool] = lambda n: True) -> None:
+    def __init__(self, products: int, broken: str | None = None, stocked: Callable[[int], bool] = lambda n: True,
+                 shuffles: bool = False) -> None:
         prices = random.Random(1)
         self.prices = [round(prices.lognormvariate(4.6, 1), 2) for _ in range(products)]
-        self.broken, self.stocked = broken, stocked
+        self.broken, self.stocked, self.shuffles = broken, stocked, shuffles
         self.asked: list[tuple[str, str | None]] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -82,6 +86,8 @@ class BigShop:
         asked = re.search(r'from: "([\d.]+)", to: "([\d.]+)"', query)
         low, high = map(float, asked.groups()) if asked else (0, 1e9)
         found = [n for n, price in enumerate(self.prices) if low <= price <= high]
+        if self.shuffles or "sort: { name: ASC }" not in query:
+            random.shuffle(found)
         size, page = int(re.search(r"pageSize: (\d+)", query)[1]), int((re.search(r"currentPage: (\d+)", query) or "11")[1])
         shown = found[:10_000][(page - 1) * size:page * size]
         if self.broken in map(str, shown) and "items" in query:
@@ -119,6 +125,12 @@ class Magento(unittest.TestCase):
         items, gaps = read(lambda: magento.fetch_store(magento.STORES["gourmet"], []), BigShop(1_200, broken="620"))
         self.assertEqual({str(n) for n in range(1_200)} - {i["sku"] for i in items}, {str(n) for n in range(600, 650)})
         self.assertEqual(len(gaps), 1)
+
+    def test_a_shop_that_does_not_show_all_it_has_leaves_gaps(self) -> None:
+        items, gaps = read(lambda: magento.fetch_store(magento.STORES["spinneys"], []), BigShop(28_900, shuffles=True))
+        self.assertLess(len(items), 28_900)
+        self.assertRegex(gaps[0], r"SPINNEYS → ALL 1/\d+, \d+ different products of \d+")
+        self.assertGreater(len(gaps), 3)            # each price range is counted by itself
 
     def test_a_shop_that_goes_down_is_left_alone(self) -> None:
         shop = BigShop(8_900)

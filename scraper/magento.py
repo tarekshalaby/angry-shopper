@@ -51,6 +51,8 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 REQUEST_DELAY = 1.5
 PAGE_SIZE = 500
 EVERYTHING = 'search: ""'
+ORDER = "sort: { name: ASC }"  # without one, Seoudi shuffles its products between pages
+COMPLETE = 0.99              # of the products a search says it has: a few come and go while we read
 SPLIT_ABOVE = 9_000          # products: see searches()
 TOP_PRICE = 10_000_000
 MAX_RETRIES = 4
@@ -207,8 +209,8 @@ def products_query(store: Store, selector: str, page: int, page_size: int = PAGE
                    fields: str | None = None) -> str:
     fields = fields or ITEM_FIELDS + (CUSTOM_ATTRS if store.barcode_attr else "")
     return (
-        f"{{ products({selector}, pageSize: {page_size}, currentPage: {page}) "
-        f"{{ page_info {{ total_pages }} items {{ {fields} }} }} }}"
+        f"{{ products({selector}, {ORDER}, pageSize: {page_size}, currentPage: {page}) "
+        f"{{ total_count page_info {{ total_pages }} items {{ {fields} }} }} }}"
     )
 
 
@@ -229,6 +231,11 @@ class Listing:
     fields: str | None = None                 # None = full product fields
     headers: dict[str, str] | None = None     # one branch: see branch_headers
     gaps: Gaps = field(default_factory=Gaps)
+    seen: set[str] = field(default_factory=set)   # by the search we're reading now
+
+    def take(self, items: list[dict[str, Any]]) -> None:
+        self.seen.update(item["sku"] for item in items)
+        self.sink(items)
 
 
 def costing(low: float, high: float) -> str:
@@ -268,7 +275,7 @@ async def fetch_page_in_chunks(
     for sub in range((page - 1) * per_page + 1, page * per_page + 1):
         try:
             q = products_query(store, selector, sub, FALLBACK_PAGE_SIZE, listing.fields)
-            listing.sink((await gql(client, store, q, listing.headers))["products"]["items"])
+            listing.take((await gql(client, store, q, listing.headers))["products"]["items"])
         except Exception as e:
             listing.gaps.missed(f"{store.slug.upper()} → {label}, page {page}, chunk {sub}", e)
         else:
@@ -279,7 +286,8 @@ async def fetch_listing(
     client: httpx.AsyncClient, store: Store, selector: str, label: str, listing: Listing
 ) -> None:
     """Page through one search into listing.sink."""
-    page, total_pages = 1, 1
+    page, total_pages, total, gaps_before = 1, 1, 0, len(listing.gaps)
+    listing.seen.clear()
     while page <= total_pages:
         try:
             q = products_query(store, selector, page, fields=listing.fields)
@@ -289,10 +297,14 @@ async def fetch_listing(
             await fetch_page_in_chunks(client, store, selector, label, page, listing)
             page += 1
             continue
-        total_pages = data["page_info"]["total_pages"] or 0
-        listing.sink(data["items"])
+        total_pages, total = data["page_info"]["total_pages"] or 0, data["total_count"]
+        listing.take(data["items"])
         log.info("[%s → %s] page %d/%d — %d items", store.slug.upper(), label, page, total_pages, len(data["items"]))
         page += 1
+    if len(listing.gaps) == gaps_before and len(listing.seen) < COMPLETE * total:
+        short = f"{store.slug.upper()} → {label}, {len(listing.seen)} different products of {total}"
+        log.warning("[%s]", short)
+        listing.gaps.append(short)
 
 
 async def fetch_everything(client: httpx.AsyncClient, store: Store, selectors: list[str], label: str,

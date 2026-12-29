@@ -33,7 +33,7 @@ export default async function SearchPage({ searchParams }: Props) {
   const header = (
     <div className="max-w-2xl lg:hidden">
       <Suspense>
-        <SearchBox autoFocus={!q} placeholder="Search for a product or brand" />
+        <SearchBox autoFocus={!q} />
       </Suspense>
     </div>
   )

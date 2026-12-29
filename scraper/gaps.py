@@ -4,6 +4,7 @@ What a scraper couldn't read of a store.
 A product that's missing from a reading may simply be on a page that failed. So every scraper hands
 its Gaps to save_products(), which marks nothing as gone while there are any. Several failures in a
 row mean the site is down: the scraper then stops asking, and the store keeps the prices it had.
+magento.py also adds every search that showed fewer different products than it said it has.
 """
 
 import logging
@@ -14,7 +15,7 @@ SITE_IS_DOWN = 3        # failures in a row
 
 
 class Gaps(list[str]):
-    """The pages that couldn't be read. Tell it about every page: missed() or read()."""
+    """The parts of a store that couldn't be read. Tell it about every page: missed() or read()."""
 
     def __init__(self) -> None:
         super().__init__()

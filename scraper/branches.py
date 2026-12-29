@@ -14,7 +14,7 @@ Scrapers then record, per product, a bitmask of the branches that have it in sto
 
 Lookups:
     Seoudi, Hyper One   GraphQL findStore(lat, lng) → district → available_store.storeSource.source_code
-    Spinneys            GraphQL findStore(lat, lng) → store.storeSource.source_code
+    and Spinneys
     Metro               POST /select-my-branch2 (lat, long) → branches (the shopper picks one; we keep all)
     Gourmet             delivery zones from /ge_location/location/boundarycollection/ (polygons), matched
                         locally; then /ge_location/location/switch/ once per zone → the zone's inventory
@@ -101,24 +101,20 @@ class Client:
 # ── per-store lookups: point → branches serving it ───────────────────────────
 
 MAGENTO = {
-    "seoudi": ("https://mcprod.seoudisupermarket.com/graphql", "district"),
-    "hyperone": ("https://mcprod.hyperone.com.eg/graphql", "district"),
-    "spinneys": ("https://mcprod.spinneys-egypt.com/graphql", "store"),
+    "seoudi": "https://mcprod.seoudisupermarket.com/graphql",
+    "hyperone": "https://mcprod.hyperone.com.eg/graphql",
+    "spinneys": "https://mcprod.spinneys-egypt.com/graphql",
 }
-FIND_DISTRICT = ("query($lat:String!,$lng:String!){ findStore(lat:$lat,lng:$lng){ "
-                 "district { available_store { name is_active storeSource { source_code } } } } }")
 FIND_STORE = ("query($lat:String!,$lng:String!){ findStore(lat:$lat,lng:$lng){ "
-              "store { name is_active storeSource { source_code } } } }")
+              "district { available_store { name is_active storeSource { source_code } } } } }")
 
 
 def magento_lookup(store: str) -> Callable[[Client, Point], list[Branch]]:
-    url, shape = MAGENTO[store]
-
     def lookup(c: Client, p: Point) -> list[Branch]:
-        q = FIND_DISTRICT if shape == "district" else FIND_STORE
-        body = c.post(url, json={"query": q, "variables": {"lat": str(p[0]), "lng": str(p[1])}}).json()
+        body = c.post(MAGENTO[store], json={"query": FIND_STORE,
+                                            "variables": {"lat": str(p[0]), "lng": str(p[1])}}).json()
         found = (body.get("data") or {}).get("findStore") or {}
-        s = ((found.get("district") or {}).get("available_store") if shape == "district" else found.get("store")) or {}
+        s = (found.get("district") or {}).get("available_store") or {}
         code = (s.get("storeSource") or {}).get("source_code")
         return [(str(code).strip(), (s.get("name") or "").strip())] if code and s.get("is_active", True) else []
 
@@ -222,7 +218,7 @@ LOOKUPS: dict[str, Callable[[], Callable[[Client, Point], list[Branch]]]] = {
 }
 # What each lookup reads, for robots.check
 ADDRESSES: dict[str, list[str]] = {
-    **{store: [url] for store, (url, _) in MAGENTO.items()},
+    **{store: [url] for store, url in MAGENTO.items()},
     "metro": [f"{Metro.BASE}/select-my-branch", f"{Metro.BASE}/select-my-branch2"],
     "oscar": [f"{OSCAR_BASE}/GetRegions"],
     "gourmet": [f"{Gourmet.BASE}/boundarycollection/", f"{Gourmet.BASE}/switch/"],
@@ -236,28 +232,33 @@ async def check_rules(store: str) -> None:
 
 
 def resolve(stores: list[str], neighbourhoods: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """store → {"branches": {code: name}, "coverage": {neighbourhood: [codes]}}"""
+    """
+    store → {"branches": {code: name}, "coverage": {neighbourhood: [codes]}}, without the stores whose
+    lookup fails or names no branch at all: what we saved about those stays. (Spinneys changed its
+    lookup in December 2026. We took the empty answers for "delivers nowhere", and its stock per
+    branch was gone.)
+    """
     c = Client()
     out: dict[str, dict[str, Any]] = {}
     for store in stores:
-        try:
-            asyncio.run(check_rules(store))
-        except RuntimeError as e:
-            log.error("[%s] skipped, so its saved coverage stays: %s", store.upper(), e)
-            continue
-        lookup = LOOKUPS[store]()
         names: dict[str, str] = {}
         cov: dict[str, set[str]] = defaultdict(set)
-        for n in neighbourhoods:
-            points = [(n["lat"], n["lon"])] if store in CENTRE_ONLY else sample_points(n["lat"], n["lon"])
-            for p in points:
-                try:
+        try:
+            asyncio.run(check_rules(store))
+            lookup = LOOKUPS[store]()
+            for n in neighbourhoods:
+                points = [(n["lat"], n["lon"])] if store in CENTRE_ONLY else sample_points(n["lat"], n["lon"])
+                for p in points:
                     for code, name in lookup(c, p):
                         names.setdefault(code, name)
                         cov[n["slug"]].add(code)
-                except Exception as e:
-                    log.error("[%s → %s] lookup failed: %s", store.upper(), n["slug"], e)
-            log.info("[%s → %s] %s", store.upper(), n["slug"], ", ".join(names[x] for x in sorted(cov[n["slug"]])) or "—")
+                log.info("[%s → %s] %s", store.upper(), n["slug"],
+                         ", ".join(names[x] for x in sorted(cov[n["slug"]])) or "—")
+            if not names:
+                raise RuntimeError("no branch delivers to any neighbourhood")
+        except Exception as e:
+            log.error("[%s] skipped, so its saved coverage stays: %r", store.upper(), e)
+            continue
         out[store] = {"branches": names, "coverage": {k: sorted(v) for k, v in cov.items()}}
         log.info("[%s] %d branches serve %d of %d neighbourhoods", store.upper(), len(names),
                  sum(1 for v in cov.values() if v), len(neighbourhoods))

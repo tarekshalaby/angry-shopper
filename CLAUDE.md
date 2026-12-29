@@ -33,10 +33,14 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
 
 - Magento: list everything with `products(search: "")`, 500 per page. A search shows 10,000 products at most, and
   **its total then reads just under that** (Spinneys: 9,995 of 28,900), so a shop above 9,000 is read in price ranges
-  that each fit in one search (`searches()` in magento.py). Until 29 Dec 2026 we took Spinneys' 9,995 for all of it,
-  and walked Seoudi's top-level categories, which leave out ~3,300 of its 27,800 products.
-  **Always ask for an order** (`sort: { name: ASC }`): without one Seoudi shuffles products between pages (27,787 rows
-  held only 22,123 different products). A search that shows fewer different products than its total counts as a gap.
+  that each fit in one search (`searches()` in magento.py). Until 29 Dec 2026 we walked Seoudi's top-level categories,
+  which leave out ~3,300 of its 27,800 products.
+- **A branch's total says nothing about how much it has**: Spinneys cuts the search off at 10,000 products first, and
+  only then leaves out what the branch doesn't have. Mall of Arabia "has" 6,266 products, but 17,904 in price ranges
+  (Dokki 2,125 and 7,377). So branches are always asked in the catalogue's price ranges, and only for `sku`: at Spinneys
+  a page of 500 takes 1 s that way, 8–11 s with `stock_status`, and 30 s with the attributes that hold the barcode.
+- Always ask Magento for an order (`sort: { name: ASC }`): without one Seoudi shuffles products between pages (27,787
+  rows held only 22,123 different products). A search that shows fewer different products than its total counts as a gap.
   Products we list but didn't come across are asked for by number (`by_number()`): some slip between two pages, and two
   of Seoudi's never show up in its search. Only those the shop doesn't have by number either are gone.
 - talabat.com blocks scripts from the developer's home network. It answered honestly-identified requests from
@@ -263,6 +267,10 @@ branch; prices are the same at every branch. So:
   (Magento `findStore(lat,lng)`, Metro `POST /select-my-branch2`, Oscar's zone polygons, Gourmet's zone
   polygons from `/ge_location/location/boundarycollection/` then `…/switch/` once per zone) → tables
   `neighbourhoods` (fixed small `id`), `branches` (fixed `bit` 0–52 per store), `coverage` (mask).
+  A store whose lookup fails or names no branch at all keeps what was saved, and the run fails. (Between 6 and 13 Dec
+  2026 Spinneys changed `findStore` to the shape the others have. We took the empty answers for "delivers nowhere", and
+  until 29 Dec the site showed all the Spinneys products it had as available everywhere.) One store by hand:
+  `gh workflow run coverage.yml -f stores=spinneys`, not while a price reading is waiting to start (same queue).
 - Scrapers ask every delivering branch what it stocks and write `products.branch_mask`; `in_stock`
   = some delivering branch has it. Magento: `sourcecode` header (Gourmet ignores it and reads the
   `context_ge_msi_source_code` cookie instead), always POST (the CDNs cache GET by URL and ignore the

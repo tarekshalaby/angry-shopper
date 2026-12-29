@@ -203,7 +203,8 @@ async def gql(client: httpx.AsyncClient, store: Store, query: str,
 FALLBACK_PAGE_SIZE = 50
 
 
-STOCK_FIELDS = "sku stock_status"
+# What to ask a branch for (see Store.branch_stock). Spinneys takes 8 s a page with stock_status, 1 s without.
+STOCK_FIELDS = {"flag": "sku stock_status", "listed": "sku"}
 
 
 def products_query(store: Store, selector: str, page: int, page_size: int = PAGE_SIZE,
@@ -325,20 +326,30 @@ async def fetch_store(store: Store, branches: list[dict[str, Any]],
                       listed: Iterable[str] = ()) -> tuple[list[dict[str, Any]], Gaps]:
     """
     Everything the store sells. A product can slip between two pages, or be missing from the shop's
-    own search (2 of Seoudi's), so we ask by number for those we list (`listed`) but didn't come
-    across. Only what the shop doesn't have by number either is gone.
+    own search (2 of Seoudi's), so we ask by number for those we list (`listed`) or a branch has but
+    we didn't come across. Only what the shop doesn't have by number either is gone.
     """
     products: dict[str, dict[str, Any]] = {}
     catalogue = Listing(lambda items: collect(store, items, products))
+
+    async def ask_for(skus: Iterable[str]) -> list[str]:
+        missing = [sku for sku in skus if sku not in products]
+        await fetch_everything(client, store, by_number(missing), f"{len(missing)} by number", catalogue)
+        return by_number([sku for sku in missing if sku in products])
+
     async with httpx.AsyncClient(headers={"User-Agent": USER_AGENT}, timeout=120) as client:
         await robots.check(client, store.graphql_url, pace=REQUEST_DELAY)
         selectors = await searches(client, store)
         await fetch_everything(client, store, selectors, "ALL", catalogue)
-        unseen = [sku for sku in listed if sku not in products]
-        await fetch_everything(client, store, by_number(unseen), f"{len(unseen)} by number", catalogue)
-        selectors += by_number([sku for sku in unseen if sku in products])
+        selectors += await ask_for(listed)
         if store.branch_stock and branches:
-            await fetch_branch_stock(client, store, selectors, branches, products)
+            stock = await fetch_branch_stock(client, store, selectors, branches)
+            await ask_for(stock)
+            for sku, p in products.items():
+                p["branch_mask"] = stock.get(sku, 0)
+                p["in_stock"] = p["branch_mask"] != 0
+            log.info("[%s] %d of %d products in stock at one of %d branches", store.slug.upper(),
+                     sum(p["in_stock"] for p in products.values()), len(products), len(branches))
     log.info("[%s] fetched %d products", store.slug.upper(), len(products))
     return list(products.values()), catalogue.gaps
 
@@ -349,38 +360,28 @@ def branch_headers(store: Store, code: str) -> dict[str, str]:
 
 
 async def fetch_branch_stock(client: httpx.AsyncClient, store: Store, selectors: list[str],
-                             branches: list[dict[str, Any]], products: dict[str, dict[str, Any]]) -> None:
-    """Set branch_mask (and in_stock) on every product from each branch's own listing."""
+                             branches: list[dict[str, Any]]) -> dict[str, int]:
+    """
+    The branch_mask of every product at least one branch has. The selectors must be the catalogue's:
+    Spinneys cuts a search off at 10,000 products before it leaves out what the branch doesn't have,
+    so a branch's total says nothing (Mall of Arabia: 6,266, but 17,904 in price ranges).
+    """
     masks: dict[str, int] = {}
-    extra: dict[str, dict[str, Any]] = {}
     for b in branches:
-        bit = 1 << b["bit"]
-        before = sum(1 for m in masks.values() if m & bit)
-
-        def sink(items: list[dict[str, Any]], bit: int = bit) -> None:
-            for item in items:
-                if item.get("stock_status") == "IN_STOCK":
-                    masks[item["sku"]] = masks.get(item["sku"], 0) | bit
-                    if item["sku"] not in products and "name" in item:
-                        collect(store, [item], extra)     # a product the full listing didn't reach
-
-        listing = Listing(sink, fields=STOCK_FIELDS if store.branch_stock == "flag" else None,
-                          headers=branch_headers(store, b["code"]))
+        stocked: set[str] = set()
+        listing = Listing(lambda items: stocked.update(i["sku"] for i in items
+                                                       if i.get("stock_status", "IN_STOCK") == "IN_STOCK"),
+                          fields=STOCK_FIELDS[store.branch_stock], headers=branch_headers(store, b["code"]))
         try:
             await fetch_everything(client, store, selectors, f'branch {b["name"]}', listing)
         except Exception as e:
             # Without this branch's answer we can't say what it stocks; better to keep the
             # last known state than to mark everything there out of stock.
             raise RuntimeError(f'branch {b["code"]} ({b["name"]}) failed: {e}') from e
-        log.info("[%s] branch %s: %d products in stock", store.slug.upper(), b["name"],
-                 sum(1 for m in masks.values() if m & bit) - before)
-    products.update({k: v for k, v in extra.items() if k not in products})
-    for sku, p in products.items():
-        p["branch_mask"] = masks.get(sku, 0)
-        p["in_stock"] = p["branch_mask"] != 0
-    log.info("[%s] %d of %d products in stock at one of %d branches (%d found only in branch listings)",
-             store.slug.upper(), sum(1 for p in products.values() if p["in_stock"]), len(products),
-             len(branches), len(extra))
+        for sku in stocked:
+            masks[sku] = masks.get(sku, 0) | 1 << b["bit"]
+        log.info("[%s] branch %s: %d products in stock", store.slug.upper(), b["name"], len(stocked))
+    return masks
 
 
 # ── run ───────────────────────────────────────────────────────────────────────

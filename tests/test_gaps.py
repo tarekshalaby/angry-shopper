@@ -12,6 +12,7 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scraper"))
 
+import branches
 import breadfast
 import magento
 import metro
@@ -71,13 +72,16 @@ class BigShop:
     """
     A Magento shop. Like the real ones, a search shows 10,000 products at most and then says it has a few less.
     Like Seoudi, it shows them in a new order every time it's asked, unless it's told which order to use.
+    Like Spinneys, a branch may leave out what it doesn't have (`leaves_out`), but only after the search was cut off.
     """
 
-    def __init__(self, products: int, broken: str | None = None, stocked: Callable[[int], bool] = lambda n: True,
-                 shuffles: bool = False, unsearchable: tuple[int, ...] = ()) -> None:
+    def __init__(self, products: int, broken: str | None = None, stocked: Callable[[int, str], bool] = lambda n, branch: True,
+                 shuffles: bool = False, unsearchable: tuple[int, ...] = (), slips: tuple[int, ...] = (),
+                 leaves_out: bool = False) -> None:
         prices = random.Random(1)
         self.prices = [round(prices.lognormvariate(4.6, 1), 2) for _ in range(products)]
         self.broken, self.stocked, self.shuffles, self.unsearchable = broken, stocked, shuffles, unsearchable
+        self.leaves_out, self.slips = leaves_out, slips         # slips: only the branches' searches show these
         self.asked: list[tuple[str, str | None]] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -85,19 +89,25 @@ class BigShop:
         self.asked.append((query, branch))
         asked = re.search(r'from: "([\d.]+)", to: "([\d.]+)"', query)
         low, high = map(float, asked.groups()) if asked else (0, 1e9)
-        found = [n for n, price in enumerate(self.prices) if low <= price <= high and n not in self.unsearchable]
+        hidden = self.unsearchable if branch else self.unsearchable + self.slips
+        found = [n for n, price in enumerate(self.prices) if low <= price <= high and n not in hidden]
         if numbers := re.search(r"sku: { in: (\[.*?\])", query):
             found = [n for n in map(int, json.loads(numbers[1])) if n < len(self.prices)]
         if self.shuffles or "sort: { name: ASC }" not in query:
             random.shuffle(found)
+        found = found[:10_000]
+        if branch and self.leaves_out:
+            found = [n for n in found if self.stocked(n, branch)]
         size, page = int(re.search(r"pageSize: (\d+)", query)[1]), int((re.search(r"currentPage: (\d+)", query) or "11")[1])
-        shown = found[:10_000][(page - 1) * size:page * size]
+        shown = found[(page - 1) * size:page * size]
         if self.broken in map(str, shown) and "items" in query:
             return httpx.Response(200, json={"errors": [{"message": "Internal server error"}]})
         items = [{"sku": str(n), "name": f"Product {n}", "url_key": str(n),
-                  "stock_status": "IN_STOCK" if not branch or self.stocked(n) else "OUT_OF_STOCK",
                   "price_range": {"minimum_price": {"regular_price": {"value": self.prices[n]},
                                                     "final_price": {"value": self.prices[n]}}}} for n in shown]
+        if "stock_status" in query:
+            for item in items:
+                item["stock_status"] = "IN_STOCK" if not branch or self.stocked(int(item["sku"]), branch) else "OUT_OF_STOCK"
         return httpx.Response(200, json={"data": {"products": {
             "total_count": min(len(found), 9_995), "items": items,
             "page_info": {"total_pages": -(-min(len(found), 9_995) // size)}}}})
@@ -106,7 +116,7 @@ class BigShop:
 class Magento(unittest.TestCase):
     def test_a_shop_bigger_than_a_search_is_read_whole(self) -> None:
         shop = BigShop(28_900)
-        items, gaps = read(lambda: magento.fetch_store(magento.STORES["spinneys"], []), shop)
+        items, gaps = read(lambda: magento.fetch_store(magento.STORES["seoudi"], []), shop)
         self.assertEqual({i["sku"] for i in items}, {str(n) for n in range(28_900)})
         self.assertEqual(gaps, [])
         self.assertLess(len(shop.asked), 90)        # 58 full pages, one more per price range, and finding the ranges
@@ -119,9 +129,10 @@ class Magento(unittest.TestCase):
         self.assertFalse(any("price: {" in query for query, _ in shop.asked))
 
     def test_branches_are_asked_about_every_product_too(self) -> None:
-        shop = BigShop(12_000, stocked=lambda n: n % 2 == 0)
+        shop = BigShop(12_000, stocked=lambda n, _: n % 2 == 0)
         items, _ = read(lambda: magento.fetch_store(magento.STORES["seoudi"], [{"code": "b1", "name": "Dokki", "bit": 3}]), shop)
-        self.assertEqual({i["sku"]: i["branch_mask"] for i in items}, {str(n): 0 if n % 2 else 8 for n in range(12_000)})
+        self.assertEqual({i["sku"] for i in items}, {str(n) for n in range(12_000)})
+        self.assertFalse([i["sku"] for i in items if i["branch_mask"] != (0 if int(i["sku"]) % 2 else 8)])
 
     def test_a_product_we_list_is_only_gone_when_the_shop_does_not_have_its_number(self) -> None:
         shop = BigShop(1_200, unsearchable=(7, 900))        # and it stopped selling number 1200
@@ -131,15 +142,32 @@ class Magento(unittest.TestCase):
         self.assertEqual(gaps, [])
         self.assertEqual(len(shop.asked), 1 + 2 * (3 + 1))  # the total; then for all and for the branch: 3 pages, and by number
 
+    def test_a_branch_that_lists_only_what_it_has_is_read_whole_too(self) -> None:
+        shop = BigShop(28_900, stocked=lambda n, b: n % 3 > 0 if b == "b1" else n >= 15_000, leaves_out=True)
+        places = [{"code": "b1", "name": "Dokki", "bit": 3}, {"code": "b2", "name": "Maadi", "bit": 0}]
+        items, gaps = read(lambda: magento.fetch_store(magento.STORES["spinneys"], places), shop)
+        self.assertEqual({i["sku"] for i in items}, {str(n) for n in range(28_900)})
+        wrong = [i["sku"] for i in items if i["branch_mask"] != 8 * (int(i["sku"]) % 3 > 0) + (int(i["sku"]) >= 15_000)]
+        self.assertEqual((wrong, gaps), ([], []))
+        self.assertEqual({i["sku"] for i in items if not i["in_stock"]}, {str(n) for n in range(0, 15_000, 3)})
+        self.assertFalse([q for q, branch in shop.asked if branch and "stock_status" in q])     # it makes Spinneys slow
+
+    def test_a_product_only_a_branch_shows_is_asked_for_by_number(self) -> None:
+        for store in ("seoudi", "hyperone"):
+            shop = BigShop(1_200, slips=(7, 900), leaves_out=store == "hyperone")
+            items, _ = read(lambda: magento.fetch_store(magento.STORES[store], [{"code": "b1", "name": "Dokki", "bit": 3}]), shop)
+            self.assertEqual({(i["sku"], i["branch_mask"], i["price"]) for i in items if i["sku"] in ("7", "900")},
+                             {("7", 8, shop.prices[7]), ("900", 8, shop.prices[900])})
+
     def test_one_bad_product_costs_only_its_neighbours(self) -> None:
         items, gaps = read(lambda: magento.fetch_store(magento.STORES["gourmet"], []), BigShop(1_200, broken="620"))
         self.assertEqual({str(n) for n in range(1_200)} - {i["sku"] for i in items}, {str(n) for n in range(600, 650)})
         self.assertEqual(len(gaps), 1)
 
     def test_a_shop_that_does_not_show_all_it_has_leaves_gaps(self) -> None:
-        items, gaps = read(lambda: magento.fetch_store(magento.STORES["spinneys"], []), BigShop(28_900, shuffles=True))
+        items, gaps = read(lambda: magento.fetch_store(magento.STORES["seoudi"], []), BigShop(28_900, shuffles=True))
         self.assertLess(len(items), 28_900)
-        self.assertRegex(gaps[0], r"SPINNEYS → ALL 1/\d+, \d+ different products of \d+")
+        self.assertRegex(gaps[0], r"SEOUDI → ALL 1/\d+, \d+ different products of \d+")
         self.assertGreater(len(gaps), 3)            # each price range is counted by itself
 
     def test_a_shop_that_goes_down_is_left_alone(self) -> None:
@@ -267,6 +295,47 @@ class OtherStores(unittest.TestCase):
         items, gaps = read(talabat.fetch_all, answer)
         self.assertEqual([i["sku"] for i in items], ["s1", "s3"])
         self.assertEqual(gaps, ["TALABAT → Food → Shelf 2, page 1"])
+
+
+class Coverage(unittest.TestCase):
+    """The weekly question which branch delivers where, for 53 places at five points each."""
+
+    PLACES = json.loads(branches.NEIGHBOURHOODS.read_text())
+
+    def ask(self, answer: Callable[[int], object], stores: tuple[str, ...] = ("spinneys",)) -> tuple[dict, int]:
+        asked: list[str] = []
+
+        def post(_: object, url: str, **kw: object) -> httpx.Response:
+            asked.append(url)
+            found = answer(len(asked))
+            if found is None:
+                raise DOWN
+            return httpx.Response(200, json={"data": {"findStore": {"district": found}}})
+
+        async def open_to_us(store: str) -> None:
+            return None
+
+        with patch.object(branches.Client, "post", post), patch.object(branches, "check_rules", open_to_us):
+            return branches.resolve(list(stores), self.PLACES), len(asked)
+
+    DOKKI = {"available_store": {"name": "Dokki ", "is_active": True, "storeSource": {"source_code": "DOKI"}}}
+
+    def test_the_branches_a_store_names(self) -> None:
+        found, _ = self.ask(lambda n: self.DOKKI if n in (3, 6, 7) else {"available_store": None})
+        self.assertEqual(found["spinneys"]["branches"], {"DOKI": "Dokki"})
+        self.assertEqual({place: codes for place, codes in found["spinneys"]["coverage"].items() if codes},
+                         {p["slug"]: ["DOKI"] for p in self.PLACES[:2]})
+
+    def test_a_store_that_names_none_keeps_what_we_saved(self) -> None:
+        found, asked = self.ask(lambda n: {"available_store": None} if n <= 265 else self.DOKKI, ("spinneys", "seoudi"))
+        self.assertEqual((list(found), asked), (["seoudi"], 2 * 265))
+
+    def test_a_failed_question_keeps_what_we_saved(self) -> None:
+        self.assertEqual(self.ask(lambda n: None if n == 100 else self.DOKKI), ({}, 100))
+
+    def test_a_store_that_is_down_does_not_hold_up_the_others(self) -> None:
+        found, asked = self.ask(lambda n: None if n == 1 else self.DOKKI, ("spinneys", "seoudi"))
+        self.assertEqual((list(found), asked), (["seoudi"], 1 + 265))
 
 
 class Counting(unittest.TestCase):

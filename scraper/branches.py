@@ -13,8 +13,8 @@ Scrapers then record, per product, a bitmask of the branches that have it in sto
 (products.branch_mask), and the site shows a product in a neighbourhood when the two overlap.
 
 Lookups:
-    Seoudi, Hyper One   GraphQL findStore(lat, lng) → district → available_store.storeSource.source_code
-    and Spinneys
+    Seoudi, Hyper One   GraphQL findStore(lat, lng) → district → available_store.storeSource.source_code,
+    and Spinneys        and their own list of cities and districts for the places in LISTED
     Metro               POST /select-my-branch2 (lat, long) → branches (the shopper picks one; we keep all)
     Gourmet             delivery zones from /ge_location/location/boundarycollection/ (polygons), matched
                         locally; then /ge_location/location/switch/ once per zone → the zone's inventory
@@ -36,7 +36,7 @@ import os
 import re
 import sys
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import unquote_plus
@@ -62,6 +62,7 @@ MAX_BIT = 52            # masks travel through JSON to the site; keep them exact
 OFFSET_M = 700          # extra sample points this far N/S/E/W of a neighbourhood's centre
 
 Point = tuple[float, float]
+Place = Point | str       # a point on the map, or a name in the store's own list
 Branch = tuple[str, str]  # (code, name)
 
 
@@ -105,20 +106,71 @@ MAGENTO = {
     "hyperone": "https://mcprod.hyperone.com.eg/graphql",
     "spinneys": "https://mcprod.spinneys-egypt.com/graphql",
 }
-FIND_STORE = ("query($lat:String!,$lng:String!){ findStore(lat:$lat,lng:$lng){ "
-              "district { available_store { name is_active storeSource { source_code } } } } }")
+# These shops' maps have holes (Spinneys' names no branch for Downtown), and in a large town our five points miss
+# branches. So these places are also looked up in the shop's own list, under the name it gives a city or a district.
+LISTED = {
+    "spinneys": {
+        "mohandeseen": "Mohandeseen", "agouza": "Agouza", "imbaba": "Corniche Imbaba", "manial": "Al Manial",
+        "faisal": "Faisal District Haram", "sheikh-zayed": "Sheikh Zayed", "6th-of-october": "6th of October",
+        "hadayek-october": "Hadayek October - Elmokhabarat District", "downtown": "DownTown",
+        "garden-city": "Garden City", "abdeen": "Abdin", "sayeda-zeinab": "Al Monira",
+        "old-cairo": "New Fostat City", "shubra": "Shoubra", "abbasiya": "Nasr City 2", "sheraton": "Sheraton",
+        "nozha": "El Nozha", "first-settlement": "New Cairo 1st Settlement",
+        "third-settlement": "New Cairo 3rd Settlement", "fifth-settlement": "New Cairo 5th Settlement",
+        "mostakbal-city": "Elmostakbal City",
+    },
+    "seoudi": {
+        "6th-of-october": "October", "hadayek-october": "Hadayek October", "zaytoun": "Al Zaytoun",
+        "nasr-city": "Nasr City", "new-maadi": "New Maadi", "first-settlement": "First Settlement",
+        "fifth-settlement": "Fifth Settlement",
+    },
+    "hyperone": {"faisal": "Faisal", "zaytoun": "Helmeyat Alzaytoun", "hadayek-el-kobba": "Hadayek El-Kobba"},
+}
 
 
-def magento_lookup(store: str) -> Callable[[Client, Point], list[Branch]]:
-    def lookup(c: Client, p: Point) -> list[Branch]:
-        body = c.post(MAGENTO[store], json={"query": FIND_STORE,
-                                            "variables": {"lat": str(p[0]), "lng": str(p[1])}}).json()
-        found = (body.get("data") or {}).get("findStore") or {}
-        s = (found.get("district") or {}).get("available_store") or {}
+class Magento:
+    BRANCH = "available_store { name is_active storeSource { source_code } }"
+    MAP = f"query($lat:String!,$lng:String!){{ findStore(lat:$lat,lng:$lng){{ district {{ {BRANCH} }} }} }}"
+    LIST = ('{ country(id:"EG"){ available_regions { available_cities { name '
+            f"available_districts {{ name is_active {BRANCH} }} }} }} }} }}")
+
+    def __init__(self, store: str) -> None:
+        self.url = MAGENTO[store]
+        self.listed: dict[str, list[Branch]] = {}
+
+    def ask(self, c: Client, query: str, **variables: str) -> dict[str, Any]:
+        body = c.post(self.url, json={"query": query, "variables": variables}).json()
+        if body.get("errors"):
+            raise RuntimeError(f"{self.url} answered {body['errors']}")
+        return body["data"]
+
+    @staticmethod
+    def branch(district: dict[str, Any] | None) -> list[Branch]:
+        s = (district or {}).get("available_store") or {}
         code = (s.get("storeSource") or {}).get("source_code")
         return [(str(code).strip(), (s.get("name") or "").strip())] if code and s.get("is_active", True) else []
 
-    return lookup
+    def __call__(self, c: Client, place: Place) -> list[Branch]:
+        if isinstance(place, str):
+            return self.in_list(c, place)
+        found = self.ask(c, self.MAP, lat=str(place[0]), lng=str(place[1]))["findStore"] or {}
+        return self.branch(found.get("district"))
+
+    def in_list(self, c: Client, name: str) -> list[Branch]:
+        """The branches of a city or a district, without those that serve under a tenth of the city."""
+        if not self.listed:
+            self.listed = defaultdict(list)
+            for region in self.ask(c, self.LIST)["country"]["available_regions"]:
+                for city in region["available_cities"] or []:
+                    for district in city["available_districts"] or []:
+                        if district["is_active"]:
+                            for known_as in {city["name"].strip(), district["name"].strip()}:
+                                self.listed[known_as] += self.branch(district)
+        found = self.listed[name]
+        if not found:
+            raise RuntimeError(f"the list of districts names no branch for {name!r} any more")
+        count = Counter(code for code, _ in found)
+        return [(code, label) for code, label in dict(found).items() if count[code] * 10 >= len(found)]
 
 
 class Metro:
@@ -208,10 +260,10 @@ def inside(p: Point, poly: list[list[float]]) -> bool:
     return hit
 
 
-LOOKUPS: dict[str, Callable[[], Callable[[Client, Point], list[Branch]]]] = {
-    "seoudi": lambda: magento_lookup("seoudi"),
-    "spinneys": lambda: magento_lookup("spinneys"),
-    "hyperone": lambda: magento_lookup("hyperone"),
+LOOKUPS: dict[str, Callable[[], Callable[[Client, Any], list[Branch]]]] = {
+    "seoudi": lambda: Magento("seoudi"),
+    "spinneys": lambda: Magento("spinneys"),
+    "hyperone": lambda: Magento("hyperone"),
     "metro": Metro,
     "oscar": Oscar,
     "gourmet": Gourmet,
@@ -247,9 +299,11 @@ def resolve(stores: list[str], neighbourhoods: list[dict[str, Any]]) -> dict[str
             asyncio.run(check_rules(store))
             lookup = LOOKUPS[store]()
             for n in neighbourhoods:
-                points = [(n["lat"], n["lon"])] if store in CENTRE_ONLY else sample_points(n["lat"], n["lon"])
-                for p in points:
-                    for code, name in lookup(c, p):
+                places: list[Any] = [(n["lat"], n["lon"])] if store in CENTRE_ONLY else sample_points(n["lat"], n["lon"])
+                if listed_as := LISTED.get(store, {}).get(n["slug"]):
+                    places.append(listed_as)
+                for place in places:
+                    for code, name in lookup(c, place):
                         names.setdefault(code, name)
                         cov[n["slug"]].add(code)
                 log.info("[%s → %s] %s", store.upper(), n["slug"],

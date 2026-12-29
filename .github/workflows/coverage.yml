@@ -6,6 +6,9 @@ on:
   schedule:
     - cron: "0 1 * * 0"    # Sundays 03:00 Cairo, before the morning scrape
   workflow_dispatch:
+    inputs:
+      stores:
+        description: "Only these stores, e.g. spinneys,seoudi (default: all)"
 
 concurrency:
   group: scrape
@@ -25,4 +28,6 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt
-      - run: python scraper/branches.py
+      - run: python scraper/branches.py ${STORES:+--stores "$STORES"}
+        env:
+          STORES: ${{ inputs.stores }}

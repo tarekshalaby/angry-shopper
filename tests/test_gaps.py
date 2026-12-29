@@ -74,10 +74,10 @@ class BigShop:
     """
 
     def __init__(self, products: int, broken: str | None = None, stocked: Callable[[int], bool] = lambda n: True,
-                 shuffles: bool = False) -> None:
+                 shuffles: bool = False, unsearchable: tuple[int, ...] = ()) -> None:
         prices = random.Random(1)
         self.prices = [round(prices.lognormvariate(4.6, 1), 2) for _ in range(products)]
-        self.broken, self.stocked, self.shuffles = broken, stocked, shuffles
+        self.broken, self.stocked, self.shuffles, self.unsearchable = broken, stocked, shuffles, unsearchable
         self.asked: list[tuple[str, str | None]] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -85,7 +85,9 @@ class BigShop:
         self.asked.append((query, branch))
         asked = re.search(r'from: "([\d.]+)", to: "([\d.]+)"', query)
         low, high = map(float, asked.groups()) if asked else (0, 1e9)
-        found = [n for n, price in enumerate(self.prices) if low <= price <= high]
+        found = [n for n, price in enumerate(self.prices) if low <= price <= high and n not in self.unsearchable]
+        if numbers := re.search(r"sku: { in: (\[.*?\])", query):
+            found = [n for n in map(int, json.loads(numbers[1])) if n < len(self.prices)]
         if self.shuffles or "sort: { name: ASC }" not in query:
             random.shuffle(found)
         size, page = int(re.search(r"pageSize: (\d+)", query)[1]), int((re.search(r"currentPage: (\d+)", query) or "11")[1])
@@ -120,6 +122,14 @@ class Magento(unittest.TestCase):
         shop = BigShop(12_000, stocked=lambda n: n % 2 == 0)
         items, _ = read(lambda: magento.fetch_store(magento.STORES["seoudi"], [{"code": "b1", "name": "Dokki", "bit": 3}]), shop)
         self.assertEqual({i["sku"]: i["branch_mask"] for i in items}, {str(n): 0 if n % 2 else 8 for n in range(12_000)})
+
+    def test_a_product_we_list_is_only_gone_when_the_shop_does_not_have_its_number(self) -> None:
+        shop = BigShop(1_200, unsearchable=(7, 900))        # and it stopped selling number 1200
+        items, gaps = read(lambda: magento.fetch_store(
+            magento.STORES["seoudi"], [{"code": "b1", "name": "Dokki", "bit": 3}], [str(n) for n in range(1_201)]), shop)
+        self.assertEqual({i["sku"]: i["branch_mask"] for i in items}, {str(n): 8 for n in range(1_200)})
+        self.assertEqual(gaps, [])
+        self.assertEqual(len(shop.asked), 1 + 2 * (3 + 1))  # the total; then for all and for the branch: 3 pages, and by number
 
     def test_one_bad_product_costs_only_its_neighbours(self) -> None:
         items, gaps = read(lambda: magento.fetch_store(magento.STORES["gourmet"], []), BigShop(1_200, broken="620"))

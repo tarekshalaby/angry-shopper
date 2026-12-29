@@ -21,13 +21,14 @@ Usage:
 
 import argparse
 import asyncio
+import json
 import logging
 import math
 import os
 import re
 import sys
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 import httpx
 from dotenv import load_dotenv
@@ -36,7 +37,7 @@ from supabase import Client, create_client
 import robots
 from bot import USER_AGENT
 from gaps import Gaps
-from store_db import finish_run, save_products, start_run
+from store_db import finish_run, listed_skus, save_products, start_run
 
 load_dotenv()
 
@@ -314,13 +315,28 @@ async def fetch_everything(client: httpx.AsyncClient, store: Store, selectors: l
         await fetch_listing(client, store, selector, part, listing)
 
 
-async def fetch_store(store: Store, branches: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], Gaps]:
+def by_number(skus: list[str]) -> list[str]:
+    """Searches for these very products."""
+    return [f"filter: {{ sku: {{ in: {json.dumps(skus[start:start + PAGE_SIZE])} }} }}"
+            for start in range(0, len(skus), PAGE_SIZE)]
+
+
+async def fetch_store(store: Store, branches: list[dict[str, Any]],
+                      listed: Iterable[str] = ()) -> tuple[list[dict[str, Any]], Gaps]:
+    """
+    Everything the store sells. A product can slip between two pages, or be missing from the shop's
+    own search (2 of Seoudi's), so we ask by number for those we list (`listed`) but didn't come
+    across. Only what the shop doesn't have by number either is gone.
+    """
     products: dict[str, dict[str, Any]] = {}
     catalogue = Listing(lambda items: collect(store, items, products))
     async with httpx.AsyncClient(headers={"User-Agent": USER_AGENT}, timeout=120) as client:
         await robots.check(client, store.graphql_url, pace=REQUEST_DELAY)
         selectors = await searches(client, store)
         await fetch_everything(client, store, selectors, "ALL", catalogue)
+        unseen = [sku for sku in listed if sku not in products]
+        await fetch_everything(client, store, by_number(unseen), f"{len(unseen)} by number", catalogue)
+        selectors += by_number([sku for sku in unseen if sku in products])
         if store.branch_stock and branches:
             await fetch_branch_stock(client, store, selectors, branches, products)
     log.info("[%s] fetched %d products", store.slug.upper(), len(products))
@@ -382,11 +398,11 @@ def load_branches(db: Client | None, vendor_id: str | None) -> list[dict[str, An
 
 
 async def run_store(db: Client | None, store: Store, vendor_id: str | None,
-                    branches: list[dict[str, Any]]) -> bool:
+                    branches: list[dict[str, Any]], listed: list[str]) -> bool:
     label = store.slug.upper()
     run_id = start_run(db, vendor_id) if db and vendor_id else None
     try:
-        items, gaps = await fetch_store(store, branches)
+        items, gaps = await fetch_store(store, branches, listed)
         if not items:
             raise RuntimeError("no products fetched")
         changes = 0
@@ -414,15 +430,17 @@ async def main() -> int:
         parser.error(f"unknown store(s): {', '.join(sorted(unknown))}")
     selected = [STORES[s] for s in (args.stores or STORES)]
 
-    # The database is read even on a dry run, for each store's branches.
+    # The database is read even on a dry run, for each store's branches and the products we list.
     reader = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
     vendor_ids = {v["slug"]: v["id"] for v in reader.table("vendors").select("id,slug").execute().data}
     branches = {s.slug: load_branches(reader, vendor_ids.get(s.slug)) if s.branch_stock else [] for s in selected}
+    listed = {slug: listed_skus(reader, vendor_ids[slug]) if slug in vendor_ids else [] for slug in branches}
     if args.no_branches:
         branches = {k: [] for k in branches}
     db: Client | None = None if args.dry_run else reader
 
-    results = await asyncio.gather(*(run_store(db, s, vendor_ids.get(s.slug), branches[s.slug]) for s in selected))
+    results = await asyncio.gather(*(run_store(db, s, vendor_ids.get(s.slug), branches[s.slug], listed[s.slug])
+                                     for s in selected))
     return 0 if all(results) else 1
 
 

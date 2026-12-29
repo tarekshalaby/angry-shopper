@@ -37,6 +37,8 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
   and walked Seoudi's top-level categories, which leave out ~3,300 of its 27,800 products.
   **Always ask for an order** (`sort: { name: ASC }`): without one Seoudi shuffles products between pages (27,787 rows
   held only 22,123 different products). A search that shows fewer different products than its total counts as a gap.
+  Products we list but didn't come across are asked for by number (`by_number()`): some slip between two pages, and two
+  of Seoudi's never show up in its search. Only those the shop doesn't have by number either are gone.
 - talabat.com blocks scripts from the developer's home network. It answered honestly-identified requests from
   GitHub Actions until 14 Dec 2026; since then all its grocery pages and JSON return a Cloudflare browser
   challenge (403) there too (the home page and sitemap don't). On 28 Dec only the grocery pages were blocked:

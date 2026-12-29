@@ -77,6 +77,11 @@ def load_existing(db: Client, vendor_id: str) -> dict[str, dict[str, Any]]:
     return {r["sku"]: r for r in rows}
 
 
+def listed_skus(db: Client, vendor_id: str) -> list[str]:
+    return [r["sku"] for r in fetch_all(db, "products", "id,sku", vendor_id=("eq", vendor_id),
+                                        delisted_at=("is_", "null"))]
+
+
 def _money(v: Any) -> str:
     """Format a price the way Postgres prints numeric(10, 2): PostgREST receives the float's
     repr and rounds half away from zero."""

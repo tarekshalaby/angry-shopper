@@ -39,7 +39,7 @@ from parse import (
 )
 import site_sync
 from store_db import fetch_all, split_on_timeout
-from taxonomy import AISLES, STRICT_AISLES, ShelfModel, classify, fallback_rules
+from taxonomy import AISLES, ShelfModel, classify, fallback_rules
 
 load_dotenv()
 
@@ -174,14 +174,14 @@ def classify_items(items: list[Item]) -> Counter:
     for it in items:
         src = sources[it.id]
         if src == "default":
-            label, p = model.predict(words(it), aisle=it.aisle)
-            if label and (p >= 0.55 or it.aisle not in STRICT_AISLES):
+            label, _ = model.predict(words(it), aisle=it.aisle)
+            if label and label != ShelfModel.EXCLUDED:
                 it.shelf = label[1]
             else:
                 it.aisle = None
         elif src == "unknown":
             label, p = model.predict(words(it))
-            if label and p >= 0.6:
+            if label and p >= (0.7 if label == ShelfModel.EXCLUDED else 0.6):
                 if label != ShelfModel.EXCLUDED:
                     it.aisle, it.shelf = label
             elif guess := fallback_rules(it.title):

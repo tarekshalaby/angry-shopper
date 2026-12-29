@@ -241,6 +241,9 @@ scraper/health.py         → is the site's data fresh? (health.yml)
 - `taxonomy.py`: 14 aisles / shelves. Rules first (store category → candidate aisles,
   keyword rules → shelf), then a naive Bayes model trained on rule results fills in
   promo/missing categories and excludes non-grocery (electronics, homeware, toys).
+  Spinneys' homeware is its "Households" department. Party shelves are sorted by name wherever they are: paper cups and
+  plastic forks are in, balloons and candles aren't. A cleaning product that no rule places is also compared with what we
+  leave out, and goes if it looks more like that (this keeps pans, batteries and charcoal off "Cleaning & Household").
 - Linking: barcode edges first, then strict title edges (same first word, same pack
   size & numbers, Jaccard ≥ 0.75 with only "noise" words differing). Greedy merge; a
   group never has two products from one store or prices more than ~2× apart.

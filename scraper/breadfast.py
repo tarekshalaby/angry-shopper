@@ -53,6 +53,10 @@ HEADERS = {
 }
 
 
+class Refused(RuntimeError):
+    """Breadfast doesn't let this machine in, so there's no point in asking for the other shelves."""
+
+
 def parse_item(item: dict[str, Any], category: str, subcategory: str) -> dict[str, Any] | None:
     try:
         price = float(item["price"])
@@ -89,7 +93,8 @@ async def get_json(client: httpx.AsyncClient, url: str, params: dict[str, Any]) 
             return r.json()
         except (httpx.HTTPError, ValueError, RuntimeError) as e:
             if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (401, 403):
-                raise RuntimeError(f"breadfast.com refused the request ({e.response.status_code})") from e
+                why = "asked for a browser check" if e.response.headers.get("cf-mitigated") else "refused the request"
+                raise Refused(f"breadfast.com {why} ({e.response.status_code})") from e
             if attempt == MAX_RETRIES:
                 raise
             log.warning("[BREADFAST] %s failed (%s), retry %d", url, e, attempt)
@@ -113,11 +118,8 @@ async def fetch_all(max_shelves: int | None = None) -> tuple[list[dict[str, Any]
             label = f"{cat['name']} → {sub['name']}"
             try:
                 items = await get_json(client, f"{BASE}/subcategories/{sub['id']}", base)
-            except RuntimeError as e:
-                if "refused" in str(e):
-                    raise
-                gaps.missed(f"BREADFAST → {label}", e)
-                continue
+            except Refused:
+                raise
             except Exception as e:
                 gaps.missed(f"BREADFAST → {label}", e)
                 continue

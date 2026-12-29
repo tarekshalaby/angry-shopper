@@ -84,13 +84,18 @@ def _rx(*words: str) -> re.Pattern[str]:
     return re.compile(r"\b(?:" + "|".join(words) + r")", re.I)
 
 
-# Departments we don't cover at all.
+# Departments we don't cover at all. ("Households" is Spinneys' homeware; its cleaning products are elsewhere.)
 EXCLUDED = _rx(
     "electronic", "toy", "home & garden", "home, kitchen", "kitchen, dining", "icon\\b",
     "stationar", "grills", "weber", "car accessor", "furniture$", "beach basics", "inflatable",
     "cooking tools", "tableware$", "appliance", "mobile", "garden", "textile", "homeware",
-    "home decor", "christmas decoration", "tobacco", "stationer", "games?$",
+    "home decor", "christmas decoration", "tobacco", "stationer", "games?$", "households$",
+    "kitchen & dining",
 )
+
+# Party shelves, whatever their department: cups, plates and cutlery for one use are ours, decorations aren't.
+PARTY = _rx("party", "single use", "disposable tableware")
+DECORATIONS = _rx("ball?oons?", "helium", "candles?", "decorations?", "horns?\\b", "hats?\\b", "masks\\b", "christmas")
 
 # Store top-level category → candidate aisles, most likely first.
 TOP_CATEGORY: list[tuple[re.Pattern[str], list[str]]] = [
@@ -299,16 +304,17 @@ RULES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
                          "pif paf", "mosquito", "cockroach", "fly\\b", "glade", "febreze",
                          "incense", "odou?r", "room mist")),
         ("laundry", _rx("laundry", "detergent", "softener", "fabric", "bleach", "clorox",
-                        "persil", "ariel", "tide\\b", "oxi", "stain", "downy", "comfort",
+                        "persil", "ariel", "tide\\b", "oxi", "stain(?!less)", "downy", "comfort",
                         "shoe", "washing powder", "starch")),
         ("wraps-bags", _rx("foil", "cling", "wrap", "garbage", "trash", "bin bag", "zip",
                            "freezer bag", "oven bag", "disposable", "plates", "cups",
                            "straws", "consumables", "baking paper", "alumin", "food paper",
-                           "containers")),
+                           "containers", "plastic (?:\\w+ )?(?:spoon|fork|kni)",
+                           "(?:spoon|fork|knive)s? plastic", "table ?(?:cover|roll|sheet)")),
         ("paper", _rx("tissue", "toilet paper", "toilet roll", "kitchen roll", "paper towel",
                       "napkin", "facial", "zeina", "paper rolls", "rolls?\\b")),
         ("cleaners", _rx("clean", "floor", "glass", "toilet", "disinfect", "antiseptic",
-                         "dettol", "harpic", "mr muscle", "flash", "kitchen", "furniture",
+                         "dettol", "harpic", "mr muscle", "flash(?!light)", "kitchen", "furniture",
                          "polish", "mop", "broom", "gloves", "multi purpose", "bathroom",
                          "hui\\b", "cloth", "bucket", "duster", "wipes")),
     ],
@@ -351,12 +357,13 @@ SUBCATEGORY_OVERRIDES: list[tuple[str, str, re.Pattern[str]]] = [
     ("snacks", "bars", _rx("protein & energy bars", "protein bars", "granola & protein bars")),
     ("snacks", "nuts-dried", _rx("^nuts$", "dried fruit", "^dates$", "mixed nuts", "raw nuts")),
     ("household", "paper", _rx("tissues & paper", "facial tissues")),
-    ("household", "wraps-bags", _rx("disposable tableware", "single use")),
+    ("beauty", "bath", _rx("bath & soap")),
 ]
 
 # Product names that settle the aisle whatever department a store files them under.
 TITLE_OVERRIDES: list[tuple[str, str, re.Pattern[str]]] = [
     ("baby", "diapers", _rx("diapers?", "pampers", "molfix", "huggies", "baby wipes")),
+    ("household", "cleaners", _rx("squeegee", "brooms?\\b", "mops?\\b")),
 ]
 
 # Fallback order for products the model can't place: food first, broad non-food rules last.
@@ -383,6 +390,11 @@ def classify(category: str | None, subcategory: str | None,
     """Rule-based pass. 'default' means the aisle is known but no shelf rule matched."""
     cat = (category or "").strip()
     sub = (subcategory or "").strip()
+    if PARTY.search(cat) or PARTY.search(sub):
+        shelf = _first_rule("household", title)
+        if not shelf and DECORATIONS.search(title):
+            return None, None, "excluded"
+        return "household", shelf, "rule" if shelf else "default"
     if (cat and EXCLUDED.search(cat)) or (sub and EXCLUDED.search(sub)):
         return None, None, "excluded"
 
@@ -445,11 +457,13 @@ class ShelfModel:
 
     def predict(self, words: frozenset[str],
                 aisle: str | None = None) -> tuple[tuple[str, str] | None, float]:
-        """Most likely label (optionally within one aisle) and its probability."""
+        """Most likely label and its probability. Within one aisle: one of its shelves, or in a strict aisle none of
+        them (EXCLUDED)."""
         known = [w for w in words if w in self.vocab]
         if not known:
             return None, 0.0
-        labels = [l for l in self.doc_counts if aisle is None or l[0] == aisle]
+        labels = [l for l in self.doc_counts
+                  if aisle is None or l[0] == aisle or (aisle in STRICT_AISLES and l == self.EXCLUDED)]
         if not labels:
             return None, 0.0
         n_docs = sum(self.doc_counts[l] for l in labels)

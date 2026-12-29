@@ -5,6 +5,9 @@ on:
     - cron: "0 3 * * *"    # 05:00 Cairo (06:00 in summer time)
     - cron: "0 15 * * *"   # 17:00 Cairo (18:00 in summer time)
   workflow_dispatch:
+    inputs:
+      stores:
+        description: "Only these stores, e.g. metro breadfast (default: all)"
 
 concurrency:
   group: scrape
@@ -36,20 +39,31 @@ jobs:
 
       - name: Scrape stores
         timeout-minutes: 160   # a store that hangs must not keep the others off the website
+        env:
+          STORES: ${{ inputs.stores }}
         run: |
-          python scraper/magento.py & magento=$!
-          python scraper/metro.py & metro=$!
+          stores=" ${STORES:-gourmet hyperone seoudi spinneys metro talabat carrefour breadfast oscar} "
+          wanted() { [[ "${stores//,/ }" == *" $1 "* ]]; }
+          jobs=()
+          start() { "$@" & jobs+=($!); }
+          magento=()
+          for store in gourmet hyperone seoudi spinneys; do if wanted $store; then magento+=($store); fi; done
           # Both read talabat.com, so they run one after the other to keep to one request per 1.5 s.
           # Carrefour's previous paid source (apify-maf) is only read once a day.
-          (s=0; python scraper/talabat.py || s=1; python scraper/talabat.py --store carrefour $CARREFOUR_ARGS || s=1; exit $s) & talabat=$!
-          python scraper/breadfast.py & breadfast=$!
-          python scraper/oscar.py & oscar=$!
+          talabat() {
+            local status=0
+            if wanted talabat; then python scraper/talabat.py || status=1; fi
+            if wanted carrefour; then python scraper/talabat.py --store carrefour $CARREFOUR_ARGS || status=1; fi
+            return $status
+          }
+          if [ ${#magento[@]} -gt 0 ]; then start python scraper/magento.py "${magento[@]}"; fi
+          if wanted metro; then start python scraper/metro.py; fi
+          if wanted talabat || wanted carrefour; then start talabat; fi
+          if wanted breadfast; then start python scraper/breadfast.py; fi
+          if wanted oscar; then start python scraper/oscar.py; fi
+          if [ ${#jobs[@]} -eq 0 ]; then echo "No such store: $STORES"; exit 1; fi
           status=0
-          wait $magento || status=1
-          wait $metro || status=1
-          wait $talabat || status=1
-          wait $breadfast || status=1
-          wait $oscar || status=1
+          for job in "${jobs[@]}"; do wait $job || status=1; done
           exit $status
 
       - name: Build catalog and update the website (classify, link stores, deals, stats)

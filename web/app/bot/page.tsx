@@ -40,8 +40,9 @@ export default function BotPage() {
 
       <h2 className="mt-10 font-display text-2xl font-extrabold">How often it visits</h2>
       <p className="mt-2 text-ink-2">
-        It reads each shop’s prices twice a day. It sends a shop one request at a time and waits at least 1.5 seconds
-        before each one. Once a week it also checks which branches deliver to which neighbourhoods.
+        It reads each shop’s prices twice a day. If it couldn’t read a shop, it tries again a few hours later. It sends a
+        shop one request at a time and waits at least 1.5 seconds before each one. Once a week it also checks which
+        branches deliver to which neighbourhoods.
       </p>
 
       <h2 className="mt-10 font-display text-2xl font-extrabold">How to keep it out</h2>

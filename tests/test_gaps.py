@@ -273,6 +273,20 @@ class OtherStores(unittest.TestCase):
         self.assertEqual([i["sku"] for i in items], ["p1", "p3"])
         self.assertEqual(gaps, ["BREADFAST → Food → Shelf 2"])
 
+    def test_breadfast_turning_us_away_ends_the_reading_and_says_how(self) -> None:
+        for headers, how in (({}, "refused the request"), ({"cf-mitigated": "challenge"}, "asked for a browser check")):
+            asked: list[str] = []
+
+            def answer(request: httpx.Request) -> httpx.Response:
+                asked.append(request.url.path.rpartition("/")[2])
+                return httpx.Response(200, json={"data": {"categories": [
+                    {"name": "Food", "subcategories": [{"id": n, "name": f"Shelf {n}"} for n in (1, 2, 3)]}]}}
+                ) if asked == ["subcategories"] else httpx.Response(403, headers=headers)
+
+            with self.assertRaisesRegex(breadfast.Refused, how):
+                read(breadfast.fetch_all, answer)
+            self.assertEqual(asked, ["subcategories", "1"])
+
     def test_oscar(self) -> None:
         def answer(request: httpx.Request) -> httpx.Response | None:
             body = json.loads(request.content)

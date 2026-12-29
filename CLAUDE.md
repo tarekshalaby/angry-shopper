@@ -13,7 +13,7 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
 | Database | Supabase free tier (PostgreSQL), project ref `ccqcgcdcsnyzklfyoxec` |
 | Schedule | GitHub Actions, 03:00 and 15:00 UTC (`.github/workflows/scrape.yml`); repo is public, so minutes are free |
 | Frontend | Next.js 16 App Router in `web/`, deployed to Cloudflare Workers via OpenNext; reads only its own Cloudflare D1 database (`angry-shopper`), never Supabase |
-| Monitoring | `.github/workflows/health.yml` (11:00 and 23:00 UTC): opens a `site-health` issue while prices or a store are stale, or the last weekly branch lookup failed |
+| Monitoring | `.github/workflows/health.yml` (11:00 and 23:00 UTC): opens a `site-health` issue while prices or a store are stale, or the last weekly branch lookup failed; also starts a second reading for the stores that the last scheduled one missed |
 
 ---
 
@@ -147,6 +147,7 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
     changes (Carrefour reprices around 3 am Cairo time; there were 47 at 00:33), and 202 rows at 11:06 ($0.29).
     Of those 202, 195 were products its memory had never seen: 33 new to us too, 162 that we had as gone. Each is
     bought once, so that part should shrink. No row was out of stock, so `availableOnly` would save nothing.
+    The first five regular readings cost $1.51, about $18 a month at that pace.
   - Paid rows are never bought twice, so every run first collects the rows of all runs since the last successful scrape.
     Routine runs are capped at $4, and a run is refused if the memory was
     forgotten (an explicit `--max-cost` overrides that).
@@ -228,6 +229,12 @@ scraper/health.py         → is the site's data fresh? (health.yml)
 - `gaps.py`: the pages a scraper couldn't read. Every scraper reports each page to its `Gaps` and hands them to
   `save_products()`, which marks nothing as gone while there are any (on 29 Dec 2026 one failed page cost Metro 122
   products). Three failures in a row mean the site is down: the scraper stops, and the store keeps its last prices.
+- **GitHub runs the job in Microsoft's or, since Oct 2026, Amazon's cloud** (`Region:` at the top of the log; Amazon's look
+  like `us-west-2`), lately about one time in four. Some shops turn away some of Amazon's addresses, whatever the bot: from there
+  Breadfast answered 403 in 4 of 9 readings and all four Magento shops 503 in 3 of 9 (29 Nov – 29 Dec 2026), and never from
+  Microsoft's. We don't pick machines to get around that. The health check, 3–7 hours after each reading, has the missed
+  stores read once more (`health.py --missed-since` → `scrape.yml` with `stores`); that also covers a site that was down.
+  By hand: `gh workflow run scrape.yml -f stores="metro breadfast"`, not while a reading is waiting to start.
 - Time limits: the "Scrape stores" step gets 160 of the job's 180 minutes, so the website is updated even if a store
   hangs. Metro stops itself after 140.
 - `parse.py`: pack size, pack count, unit price, name tokens from titles.
@@ -258,6 +265,8 @@ for hours). So:
 - build_catalog writes product aisle/size/group only for products where they changed.
 - All reads use keyset pagination (`fetch_all` in store_db.py); writes split in half and
   retry on statement timeouts. Avoid ad-hoc full rebuilds in a loop.
+- Traffic: 5 GB a month (from the 18th), counted compressed. A full reading takes ~43 MB, 34 of them for the site build
+  (Dec 2026, 125k products), so ~2.6 GB a month; the price history adds to it slowly.
 
 ## Branches and neighbourhoods
 

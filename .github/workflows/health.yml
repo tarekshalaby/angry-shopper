@@ -4,6 +4,9 @@ name: Site health
 # issue labelled site-health stays open, which emails the repo owner; it closes itself once
 # everything is fresh again.
 #
+# It runs a few hours after each reading, so it also has the stores read again that the reading missed
+# (their site was down, say).
+#
 # Also keeps the schedules alive: GitHub disables scheduled workflows in a public repo after
 # 60 days without activity, so every run re-enables them.
 on:
@@ -68,3 +71,16 @@ jobs:
             gh issue close "$issue" --comment "All stores scraped recently and the site is up to date again."
           fi
           echo "All fresh."
+
+      - name: Read the stores again that the last reading missed
+        if: ${{ !cancelled() }}
+        run: |
+          # Not while a reading runs or waits: only one can wait, so a second would replace it.
+          if [ "$(gh run list --workflow scrape.yml --limit 10 --json status --jq 'any(.[]; .status != "completed")')" = true ]; then
+            echo "A reading is on its way."
+            exit 0
+          fi
+          since=$(gh run list --workflow scrape.yml --event schedule --limit 1 --json createdAt --jq '.[0].createdAt')
+          stores=$(python scraper/health.py --missed-since "$since")
+          if [ -n "$stores" ]; then gh workflow run scrape.yml -f stores="$stores"; fi
+          echo "Missed since $since: ${stores:-none}"

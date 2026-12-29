@@ -40,7 +40,8 @@ same product across stores (by barcode), and shows where it's cheapest plus pric
   (Dokki 2,125 and 7,377). So branches are always asked in the catalogue's price ranges, and only for `sku`: at Spinneys
   a page of 500 takes 1 s that way, 8–11 s with `stock_status`, and 30 s with the attributes that hold the barcode.
 - Always ask Magento for an order (`sort: { name: ASC }`): without one Seoudi shuffles products between pages (27,787
-  rows held only 22,123 different products). A search that shows fewer different products than its total counts as a gap.
+  rows held only 22,123 different products). A search that shows fewer different products than its total gets a second
+  look (Spinneys updates its search while we read), and counts as a gap if they still fall short.
   Products we list but didn't come across are asked for by number (`by_number()`): some slip between two pages, and two
   of Seoudi's never show up in its search. Only those the shop doesn't have by number either are gone.
 - talabat.com blocks scripts from the developer's home network. It answered honestly-identified requests from

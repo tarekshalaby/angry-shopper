@@ -287,26 +287,29 @@ async def fetch_page_in_chunks(
 async def fetch_listing(
     client: httpx.AsyncClient, store: Store, selector: str, label: str, listing: Listing
 ) -> None:
-    """Page through one search into listing.sink."""
-    page, total_pages, total, gaps_before = 1, 1, 0, len(listing.gaps)
+    """Page through one search into listing.sink. If the shop changed its order meanwhile, look once more."""
+    gaps_before = len(listing.gaps)
     listing.seen.clear()
-    while page <= total_pages:
-        try:
-            q = products_query(store, selector, page, fields=listing.fields)
-            data = (await gql(client, store, q, listing.headers))["products"]
-        except Exception as e:
-            log.warning("[%s → %s] page %d failed (%s), retrying in chunks", store.slug.upper(), label, page, e)
-            await fetch_page_in_chunks(client, store, selector, label, page, listing)
+    for look in ("", ", second look"):
+        page, total_pages, total = 1, 1, 0
+        while page <= total_pages:
+            try:
+                q = products_query(store, selector, page, fields=listing.fields)
+                data = (await gql(client, store, q, listing.headers))["products"]
+            except Exception as e:
+                log.warning("[%s → %s] page %d failed (%s), retrying in chunks", store.slug.upper(), label, page, e)
+                await fetch_page_in_chunks(client, store, selector, label, page, listing)
+                page += 1
+                continue
+            total_pages, total = data["page_info"]["total_pages"] or 0, data["total_count"]
+            listing.take(data["items"])
+            log.info("[%s → %s] page %d/%d — %d items", store.slug.upper(), label, page, total_pages, len(data["items"]))
             page += 1
-            continue
-        total_pages, total = data["page_info"]["total_pages"] or 0, data["total_count"]
-        listing.take(data["items"])
-        log.info("[%s → %s] page %d/%d — %d items", store.slug.upper(), label, page, total_pages, len(data["items"]))
-        page += 1
-    if len(listing.gaps) == gaps_before and len(listing.seen) < COMPLETE * total:
-        short = f"{store.slug.upper()} → {label}, {len(listing.seen)} different products of {total}"
+        if len(listing.gaps) > gaps_before or len(listing.seen) >= COMPLETE * total:
+            return
+        short = f"{store.slug.upper()} → {label}{look}, {len(listing.seen)} different products of {total}"
         log.warning("[%s]", short)
-        listing.gaps.append(short)
+    listing.gaps.append(short)
 
 
 async def fetch_everything(client: httpx.AsyncClient, store: Store, selectors: list[str], label: str,
